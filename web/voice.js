@@ -35,6 +35,8 @@ var Voice = (function () {
     recv: function () { tone(1480, .05, 'sine', .035); tone(990, .1, 'sine', .035, .05); },
     off: function () { tone(880, .08, 'sine', .035); tone(587, .14, 'sine', .035, .08); },
     err: function () { tone(260, .16, 'square', .035); tone(200, .22, 'square', .03, .14); },
+    hold: function () { tone(620, .1, 'sine', .022); tone(930, .12, 'sine', .018, .09); },
+    warn: function () { for (var i = 0; i < 2; i++) { tone(980, .16, 'square', .04, i * .36); tone(650, .16, 'square', .04, i * .36 + .18); } },
     bell: function () { for (var i = 0; i < 3; i++) { tone(1760, .09, 'sine', .06, i * .22); tone(1318, .1, 'sine', .05, i * .22 + .1); } },
     glitch: function () { hiss(.14, .05, 2200 + Math.random() * 1500); },
     boot: function () { tone(48, 1.6, 'sawtooth', .035, 0, 96); tone(96, 1.2, 'sine', .03, .3, 192); }
@@ -94,6 +96,14 @@ var Voice = (function () {
     };
     return true;
   }
+  /** 声の波形を、画面の核が見られるように、途中に計器をはさむ */
+  var meter = null, shape = null;
+  function mouth() {
+    if (!meter) { meter = ac.createAnalyser(); meter.fftSize = 1024; meter.connect(ac.destination); shape = new Float32Array(1024); }
+    return meter;
+  }
+  /** いま鳴っている波形。専用の声で話しているときだけ */
+  function wave() { if (!own.on.length || !meter) return null; meter.getFloatTimeDomainData(shape); return shape; }
   /** この端末では作れない。端末の声に切りかえて、残りを読む */
   function lost() {
     if (own.bad) return;
@@ -103,7 +113,7 @@ var Voice = (function () {
   }
   function play(pcm, rate) {
     var a = ctx(), b = a.createBuffer(1, pcm.length, rate), s = a.createBufferSource();
-    b.copyToChannel(pcm, 0); s.buffer = b; s.connect(a.destination);
+    b.copyToChannel(pcm, 0); s.buffer = b; s.connect(mouth());
     if (own.at < a.currentTime + .02) own.at = a.currentTime + .06;       // とぎれたら、少し間を置いてつなぎ直す
     s.start(own.at); own.at += pcm.length / rate;
     own.on.push(s); s.onended = function () { over1(s); };
@@ -167,7 +177,7 @@ var Voice = (function () {
 
   return {
     use: function (prefs) { P = prefs; }, on: function (ev, fn) { hooks[ev] = fn; }, sfx: sfx, wake: function () { ctx(); if (P.voice && P.tone === 'ada') load(); },
-    say: say, hush: hush, voices: voices, queued: function () { return count; }, speaking: function () { return speaking || left > 0; },
+    say: say, hush: hush, wave: wave, voices: voices, queued: function () { return count; }, speaking: function () { return speaking || left > 0; },
     listen: listen, unlisten: unlisten, listening: function () { return !!ear; }
   };
 })();

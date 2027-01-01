@@ -89,3 +89,27 @@ test('PC の保存でも、消した会話はファイルから消え、古い�
   A.doesNotMatch(fs.readFileSync(path.join(dir, 'log.ndjson'), 'utf8'), /秘密q/); s.sync({ msgs }); A.deepEqual(new Store(dir).log.map(m => m.id), ['p']);
   fs.rmSync(dir, { recursive: true });
 });
+test('合図：目標・達成・選択・警告を読み取る。形の合わない候補はボタンにしない', () => {
+  const r = Core.readReply('[[警告]]作業を停止してください。続行しますか。\n[[選択 停止する｜続行する]]\n[[目標 換気扇の修理を頼む]]\n[[達成 g-1]]');
+  assert.equal(r.text, '作業を停止してください。続行しますか。'); assert.equal(r.warn, true); assert.deepEqual(r.ask, ['停止する', '続行する']); assert.deepEqual(r.goals, ['換気扇の修理を頼む']); assert.deepEqual(r.wins, ['g-1']);
+  for (const bad of ['肯定', '', '肯定|肯定', '1|2|3|4|5']) assert.deepEqual(Core.readReply('はい。[[選択 ' + bad + ']]').ask, [], bad);
+  const all = '[[警告]]停止を推奨。\n[[選択 肯定|否定]]'; for (let i = 1; i <= all.length; i++) assert.ok('停止を推奨。'.startsWith(Core.visible(all.slice(0, i))), all.slice(0, i));
+  const m = Core.cleanMsg({ id: 'a', r: 'a', x: '問い', t: T, q: ['肯定', '否定', 5, ''], w: true }); assert.deepEqual(m.q, ['肯定', '否定']); assert.equal(m.w, 1);
+});
+test('声の合図：言葉がそれだけのときに限る', () => {
+  for (const x of ['交信終了', '交信を終了します。', '以上。', '待機して']) assert.equal(Core.signal(x), 'end', x);
+  for (const x of ['もう一度', 'もう一度お願いします。', '復唱して']) assert.equal(Core.signal(x), 'again', x);
+  for (const x of ['交信終了の時刻は', '以上の点を説明して', 'もう一度説明の仕方を変えて', '20度以上', '']) assert.equal(Core.signal(x), '', x);
+});
+test('目標：どちらから合わせても同じ。終わった印は戻らず、消去と片付けで消える', () => {
+  const g = (id, t, more) => ({ id, x: '用件' + id, t, ...more }), a = Core.clean({ goals: [g('p', T), g('q', T + 1, { d: T + 50 }), g('r', T + 2, { d: T + 9 })] }), b = Core.clean({ goals: [g('p', T, { d: T + 40, off: 1 }), g('q', T + 1, { d: T + 30 }), g('s', T + 3)] });
+  const x = Core.clean(a), y = Core.clean(b); Core.mergeSmall(x, Core.small(b)); Core.mergeSmall(y, Core.small(a));
+  assert.deepEqual(Core.small(x), Core.small(y)); assert.deepEqual(x.goals.map(k => [k.id, k.d || 0, k.off || 0]), [['p', T + 40, 1], ['q', T + 30, 0], ['r', T + 9, 0], ['s', 0, 0]]);
+  assert.equal(Core.mergeSmall(x, {}), false, '古い版から届いても、目標は減らない');
+  const now = Mind.reply(Object.assign(Core.clean(x), { msgs: [msg('m', 'u', '次は', T)] }), { now: T + DAY, device: {} }).now; assert.match(now, /\[目標の一覧\]\ns　用件s/); assert.match(now, /達成ずみ　用件q/); assert.ok(!now.includes('用件p'));
+  Core.sweep(x, T + 61 * DAY); assert.deepEqual(x.goals.map(k => k.id), ['s']); Core.wipe(x, T + 99 * DAY); assert.deepEqual(x.goals, []);
+});
+test('学習の段階：日数と回数の両方がそろうと進む。A.D.A の発言は数えない', () => {
+  const talk = (days, each) => { const m = []; for (let d = 0; d < days; d++) for (let i = 0; i < each; i++) m.push(msg('u' + d + '-' + i, 'u', 'x', T + d * DAY + i), msg('a' + d + '-' + i, 'a', 'x', T + d * DAY + i + 500)); return Core.bond(m); };
+  assert.deepEqual(talk(1, 300), { stage: 0, name: '初期', days: 1, talks: 300 }); assert.equal(talk(5, 1).name, '初期'); assert.equal(talk(4, 5).name, '適応'); assert.equal(talk(14, 9).name, '同調');
+});

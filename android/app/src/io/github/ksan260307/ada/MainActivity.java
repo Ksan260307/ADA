@@ -211,6 +211,7 @@ public class MainActivity extends Activity implements Speech.Out {
     // 予告と定期通信
     @JavascriptInterface public void alarms(String json) { Clock.alarms(c, json); }
     @JavascriptInterface public void brief(String json) { Clock.plan(c, json); }
+    @JavascriptInterface public String snoozed() { return Clock.snoozed(c); }
     @JavascriptInterface public String inbox() { return Clock.take(c); }
     @JavascriptInterface public void askNotify() {
       ui.post(new Runnable() { public void run() {

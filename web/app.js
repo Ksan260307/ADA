@@ -5,7 +5,7 @@ var App = (function () {
   var PREFS = 'ada-prefs', KEEP = 4000, PAGE = 80, CPS = { 1: 16, 2: 38, 3: 95 };
   var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var saved = Link.load() || {}, S = Core.clean(saved.state), mark = Sync.clean(saved.mark), cfg = Link.config();
-  var P = { voice: true, sfx: true, comm: true, rate: 1, pitch: .8, lilt: .85, tone: 'ada', speed: 2, fx: 2, idle: 15, model: 'opus', loop: true, times: [] };
+  var P = { voice: true, sfx: true, comm: true, rate: 1, pitch: .8, lilt: .85, tone: 'ada', speed: 2, fx: 2, idle: 15, model: 'opus', loop: true, watch: true, times: [] };
   var booted = false, busy = false, typing = false, skip = false, dirty = false, shown = PAGE, byVoice = false, via = '', down = '', claude = null;
   var here = true, fixing = '', talk = null, seen = 0, lost = [];      // 最後に話したのはこの端末か、言い直している発言、声で伝えている返事、画面に出た文字数、記憶からも消す発言
 
@@ -75,9 +75,22 @@ var App = (function () {
     if (m.h) b.appendChild(el('span', 'un', m.x.slice(m.h)));
     h.appendChild(el('b', '', m.r === 'a' ? 'A.D.A' : S.name.x)); h.appendChild(el('span', '', hm(m.t)));
     if (m.c) h.appendChild(el('i', '', '定期通信'));
+    if (m.w) { h.appendChild(el('i', 'wn', '警告')); d.classList.add('w'); }
     d.appendChild(h); d.appendChild(b);
+    if (S.msgs.length && S.msgs[S.msgs.length - 1].id === m.id) offer(d, m);
     d.addEventListener('click', function () { if (!typing && !String(window.getSelection())) actions(d, m); });
     return d;
+  }
+  /** 答えの候補をボタンにする。いちばん新しい発言にだけ付ける */
+  function buttons(box, m, spoken) {
+    box.textContent = '';
+    (m.q || []).forEach(function (x) { var b = el('button', '', x); b.onclick = function (e) { e.stopPropagation(); choose(m, x, spoken); }; box.appendChild(b); });
+  }
+  function offer(d, m) { if (!m.q) return; var c = el('div', 'chips'); buttons(c, m); d.appendChild(c); }
+  function choose(m, x, spoken) {
+    if (busy || typing) return;
+    if (turn) turn.take();
+    if (/^bell-/.test(m.id)) rang(m, x); else send(x, spoken);
   }
   function actions(d, m) {
     var old = d.querySelector('.acts');
@@ -109,9 +122,13 @@ var App = (function () {
     if (i < 0) return;
     var t = S.msgs[i].t, off = S.tasks.filter(function (k) { return !k.off && k.t >= t; });
     off.forEach(function (k) { k.off = 1; });
-    forget(S.msgs.slice(i)); if (off.length) { fillTasks(); note('前の発言で設定した予告を取り消しました。'); }
+    var now = Date.now(), set = S.goals.filter(function (k) { return !k.d && k.t >= t; }), won = S.goals.filter(function (k) { return k.d >= t && k.t < t; });
+    set.forEach(function (k) { k.d = now; k.off = 1; });
+    won.forEach(function (k, n) { S.goals.push({ id: Core.newId(now), x: k.x, t: now + n }); k.off = 1; });     // 終わった印は戻せないので、同じ目標を立て直す
+    forget(S.msgs.slice(i)); if (off.length || set.length || won.length) { fillTasks(); fillGoals(); note('前の発言での予告と目標の変更を、取り消しました。'); }
   }
   function put(m, to) {
+    if (!to) [].forEach.call(lines.querySelectorAll('.chips'), function (c) { c.remove(); });
     var day = dayOf(m.t), d = bubble(m);
     if (day !== lastDay) { lastDay = day; (to || lines).appendChild(el('div', 'day', day)); }
     (to || lines).appendChild(d);
@@ -135,6 +152,9 @@ var App = (function () {
     return d;
   }
 
+  /** 会話には残さない、A.D.A 自身の報告 */
+  function report(x, bad) { note(x, bad).classList.add('sys'); if (!bad) Voice.sfx('line'); Voice.say(x); }
+
   // ───────── グリッチ ─────────
   function glitch(strong) {
     if (!P.fx || calm) return;
@@ -144,17 +164,26 @@ var App = (function () {
   }
   (function again() { setTimeout(function () { if (booted && !document.hidden) glitch(Math.random() < .25); again(); }, 7000 + Math.random() * 11000); })();
 
+  /** 警告。赤くするのは、しばらくのあいだか、次に話すまで */
+  var red = 0;
+  function calmDown() { clearTimeout(red); document.body.classList.remove('alert'); }
+  function alarm() { calmDown(); document.body.classList.add('alert'); red = setTimeout(calmDown, 12000); Voice.sfx('warn'); glitch(false); }
+
   // ───────── 返事。届いた所から、文字と声にする ─────────
+  var HOLD = ['解析中です。', '照合しています。', '検討しています。'], held = 0;
   function env() { return { now: Date.now(), device: Link.device() }; }
   function setBusy(on) { busy = on; if (on) { later = true; } draw(); if (!on) poke(); }
   /** 返事をもらって表示し、会話に残す。失敗したら例外 */
   function answer(ask, loud) {
-    var wait = el('div', 'think'), target = '', over = false, said = 0, box = null, m = { id: Core.newId(), r: 'a', x: '', t: Date.now() };
+    var wait = el('div', 'think'), target = '', over = false, said = 0, box = null, face = null, m = { id: Core.newId(), r: 'a', x: '', t: Date.now() };
     for (var i = 0; i < 3; i++) wait.appendChild(el('i'));
     lines.appendChild(wait); bottom();
     document.body.classList.add('thinking');
     skip = halted = false; seen = 0;
     var mine = talk = loud && byVoice && P.voice ? { id: m.id, base: Voice.queued(), ends: [], h: 0 } : null;
+    /** 声で待っている人に、届いていることを伝える。はじめは小さな音、長引いたら一言 */
+    var hold = mine ? [setTimeout(function () { Voice.sfx('hold'); }, 1500), setTimeout(function () { Voice.say(HOLD[held++ % HOLD.length]); mine.base = Voice.queued(); }, 5500)] : [];
+    function ready() { hold.splice(0).forEach(clearTimeout); }
     function speak() {
       if (!loud || halted) return;
       var e = Core.sentenceEnd(target, said, over);
@@ -162,31 +191,35 @@ var App = (function () {
     }
     function begin() {
       if (box) return box;
-      document.body.classList.remove('thinking'); wait.remove(); Voice.sfx('recv');
+      ready(); document.body.classList.remove('thinking'); wait.remove();
+      if (m.w) alarm(); else Voice.sfx('recv');
       if (P.fx > 1 && Math.random() < .3) glitch(false);
       m.x = ' ';
-      var d = put(m); if (P.fx && !calm) d.classList.add('gin');
+      var d = face = put(m); if (P.fx && !calm) d.classList.add('gin');
       return (box = type(d.querySelector('.b'), function () { return target; }, function () { return over; }));
     }
     ask.model = P.model;
     return Link.think(ask, function (raw) {
       target = Core.visible(raw);
+      if (!box && Core.readReply(raw).warn) m.w = 1;
       if (target) { begin(); speak(); }
     }).then(function (r) { via = r.via; down = ''; return r.text; }, function (e) {
       if (e.code === 'cancelled' && target && (seen || (mine && mine.h))) {   // 途中でやめた。見せた所まで、声なら伝えた所に印を付けて残す
         if (mine && mine.h) { m.h = mine.h; dirty = true; } else target = target.slice(0, seen);
         return (target = target.replace(/\s+$/, '') + '…');
       }
-      wait.remove(); document.body.classList.remove('thinking'); over = true;
+      ready(); wait.remove(); document.body.classList.remove('thinking'); over = true;
       if (box) { target = ''; skip = true; box.then(function () { render(); }); }
       throw e;
     }).then(function (raw) {
       var r = Core.readReply(raw);
-      target = r.text || (r.name ? '呼称を更新しました。' : r.adds.length || r.drops.length ? '予告を更新しました。' : '応答データに欠損があります。再送信を要求します。');
+      target = r.text || (r.name ? '呼称を更新しました。' : r.goals.length || r.wins.length ? '目標を更新しました。' : r.adds.length || r.drops.length ? '予告を更新しました。' : r.ask.length ? '選択してください。' : '応答データに欠損があります。再送信を要求します。');
       over = true; m.x = target; m.t = Date.now();
+      if (r.warn) m.w = 1;
+      if (r.ask.length) m.q = r.ask;
       add(m); book(r); save(); hud();
       var shownAll = begin(); speak();
-      return shownAll.then(function () { if (dirty) render(); });
+      return shownAll.then(function () { if (dirty) render(); else { offer(face, m); bottom(); } });
     });
   }
   /** 文字送り。get は今見せてよい全文、end は書き終えたか */
@@ -231,14 +264,15 @@ var App = (function () {
     if (!text || busy) return;
     Voice.wake(); Voice.hush(); byVoice = !!spoken; silent = 0; here = true;
     if (fixing) redo();
-    Voice.sfx('send');
+    calmDown(); Voice.sfx('send');
     var m = add({ id: Core.newId(), r: 'u', x: text, t: Date.now() }), d = put(m);
     bottom(); setBusy(true); save();
     answer(Mind.reply(S, Object.assign(env(), { voice: !!spoken })), true).then(function () { var more = free(); changed(); if (!more) { tidy(10); resumeEar(); } }, function (e) {
       if (e.code === 'cancelled' && next) { save(); free(); return; }        // 返事の前に話し足した。前の発言は残し、続けて答えてもらう
       if (next) { text += '\n' + next; next = ''; }
       S.msgs = S.msgs.filter(function (x) { return x.id !== m.id; }); mark.un = mark.un.filter(function (i) { return i !== m.id; });
-      d.remove(); if (!$('in').value) $('in').value = text;
+      d.remove(); if (S.msgs.length && S.msgs[S.msgs.length - 1].q) render();
+      if (!$('in').value) $('in').value = text;
       byVoice = false; save(); trouble(e); setBusy(false); grow(); sync();
     });
   }
@@ -258,23 +292,68 @@ var App = (function () {
       if (S.tasks.some(function (k) { return !k.off && k.at === a.at && k.x === a.x; })) return;
       S.tasks.push({ id: Core.newId(now), at: a.at, x: a.x, t: now }); put++;
     });
-    r.drops.forEach(function (id) { S.tasks.forEach(function (k) { if (k.id === id) k.off = 1; }); });
+    r.drops.forEach(function (id) { S.tasks.forEach(function (k) { if (k.id === id) k.off = 1; }); finish(id, true); });
+    r.goals.forEach(function (x, n) { aim(x, now + n); });
+    r.wins.forEach(function (id) { if (finish(id)) Voice.sfx('ok'); });
+    if (r.goals.length || r.wins.length || r.drops.length) fillGoals();
     if (r.name && r.name !== S.name.x) { S.name = { x: r.name, t: now }; $('cs').value = r.name; dirty = true; }
     if (late) note('過ぎた時刻の予告は設定しませんでした。', true);
     if (put && Link.phone && !cfg.notify) note('通知が許可されていないため、アプリを閉じていると予告が届きません。', false, '通知を許可する', function (d) { d.remove(); Link.tell('askNotify'); });
     if (put || r.drops.length) fillTasks();
   }
+  /** 目標。終わった印は消せない（つながった先と食い違わないように） */
+  function aims() { return S.goals.filter(function (k) { return !k.d; }); }
+  function aim(x, t) { if (!aims().some(function (k) { return k.x === x; })) S.goals.push({ id: Core.newId(t), x: x, t: t }); }
+  function finish(id, off) { var k = aims().filter(function (g) { return g.id === id; })[0]; if (k) { k.d = Date.now(); if (off) k.off = 1; } return !!k; }
+
+  var DONE = '完了', LATER = '10分後に再通知';
   function bells() {
     var now = Date.now(), due = live().filter(function (k) { return k.at <= now; });
-    if (!due.length || busy || typing) return;
+    if (!due.length || busy || typing || (Link.phone && document.hidden)) return;
+    if (turn) { if ($('heard').textContent) return; var loop = byVoice; turn.stop(); byVoice = loop; }      // 話している途中なら、終わるまで待つ
     due.forEach(function (k) {
       k.off = 1;
-      var m = { id: 'bell-' + k.id, r: 'a', x: '予告の時刻です。' + k.x, t: Math.max(k.at, S.msgs.length ? Math.min(now, k.at) : k.at) };
+      var m = { id: 'bell-' + k.id, r: 'a', x: '予告の時刻です。' + k.x, t: now - k.at < 90000 ? now : k.at };
+      if (now - k.at < 90000) m.q = [DONE, LATER];
       if (S.msgs.some(function (x) { return x.id === m.id; })) return;
       add(m);
       if (now - k.at < 90000) { Voice.sfx('bell'); glitch(true); setTimeout(function () { Voice.say(m.x); }, 700); }
     });
     render(); bottom(); fillTasks(); changed(); hud();
+  }
+  /** 予告の知らせへの答え。Claude には頼まず、その場で済ませる */
+  function rang(m, x) {
+    var now = Date.now(), k = S.tasks.filter(function (t) { return 'bell-' + t.id === m.id; })[0], at = now + 600000;
+    Voice.wake(); Voice.hush(); poke();
+    put(add({ id: Core.newId(now), r: 'u', x: x, t: now }));
+    if (x === LATER) S.tasks.push({ id: Core.newId(now), at: at, x: k ? k.x : m.x.replace('予告の時刻です。', ''), t: now });
+    var a = put(add({ id: Core.newId(now), r: 'a', x: x === LATER ? '了解。' + hm(at) + 'に再通知します。' : '了解。完了として記録します。', t: now + 1 }));
+    Voice.say(a.querySelector('.b').textContent); bottom(); fillTasks(); hud(); changed();
+  }
+  /** 閉じているあいだに、通知の「10分後に再通知」を押した分を取りこむ */
+  function snoozed() {
+    if (!Link.phone) return;
+    var got = [];
+    try { got = JSON.parse(Link.tell('snoozed')); } catch (e) { /* なし */ }
+    got.forEach(function (k) {
+      var id = 'bell-' + k.from, b = S.msgs.filter(function (m) { return m.id === id; })[0];
+      S.tasks.forEach(function (t) { if (t.id === k.from) t.off = 1; });
+      if (!S.tasks.some(function (t) { return t.id === k.id; })) S.tasks.push({ id: k.id, at: k.at, x: k.x, t: k.t });
+      if (b) delete b.q; else add({ id: id, r: 'a', x: '予告の時刻です。' + k.x + '（10分後に再通知）', t: k.t });
+    });
+    if (got.length) { save(); if (booted) { if (typing) dirty = true; else render(); fillTasks(); } }
+  }
+
+  // ───────── 端末の異常を、自分から知らせる ─────────
+  var warned = -1, lostNet = 0;                                      // 電力の知らせを済ませた段、途絶が続いている回数（-1 は知らせた）
+  function watch() {
+    if (!P.watch || busy || typing || turn || byVoice || document.hidden || Voice.speaking()) return;
+    var d = Link.device(), n = d.battery, low = n < 0 || d.charging ? 0 : n <= 10 ? 2 : n <= 20 ? 1 : 0;
+    if (warned < 0) warned = low;
+    else if (low > warned) { warned = low; report(low > 1 ? '電力、残り' + n + '%。機能の停止が近づいています。充電してください。' : '電力が' + n + '%に低下しました。充電を推奨します。', true); return; }
+    else if (warned && d.charging) { warned = 0; report('外部電源を検出。電力の警告を解除します。'); return; }
+    if (d.net === '圏外') { if (lostNet >= 0 && ++lostNet > 2) { lostNet = -1; report('通信が途絶しました。回復するまで、応答モジュールは使用できません。', true); } }
+    else { if (lostNet < 0) report('通信が回復しました。'); lostNet = 0; }
   }
 
   // ───────── 記憶 ─────────
@@ -299,7 +378,7 @@ var App = (function () {
   function poke() { acted = Date.now(); }
   function tick() {
     if (!booted) return;
-    bells(); hud();
+    bells(); hud(); watch();
     if (busy || !here || !P.idle || silent >= 3 || document.hidden || down || turn || Voice.speaking() || $('in').value || document.querySelector('aside.open')) return;
     var mins = function () { return (Date.now() - acted) / 60000; }, least = P.idle * (silent + 1) + (Link.phone && cfg.pc ? 1 : 0);   // PC と同時に話しかけないように、スマホは少し待つ
     if (mins() >= least) sync().then(function () { if (busy || down || !here || mins() < least) return; silent++; open(Mind.idle(S, env(), Math.round(mins()), silent > 1)); });
@@ -311,12 +390,20 @@ var App = (function () {
     if (turn) return;
     Voice.wake(); Voice.hush(); poke();
     if (told) { told.remove(); told = null; }
+    var asks = S.msgs[S.msgs.length - 1] || {};
+    $('hopts').hidden = !asks.q; buttons($('hopts'), asks, true);
     $('hear').hidden = false; document.body.classList.add('listening');
     var ended = false, mine = Turn.start({
       listen: Voice.listen, stop: Voice.unlisten,
-      show: function (x, soon) { $('heard').textContent = x; $('hear').classList.toggle('soon', soon); $('hsay').textContent = soon ? '続けて話せます。なければ送信します' : '受信中'; $('hacts').hidden = !x; },
+      show: function (x, soon) { $('heard').textContent = x; $('hear').classList.toggle('soon', soon); $('hsay').textContent = soon ? '続けて話せます。なければ送信します' : '受信中'; $('hacts').hidden = !x; if (x) $('hopts').hidden = true; },
       level: function (n) { $('eye').style.transform = 'scale(' + (1 + Math.max(0, Math.min(1, n)) * 2.2).toFixed(2) + ')'; },
-      done: function (x) { ended = true; closeEar(); send(x, true); },
+      done: function (x) {
+        var s = Core.signal(x), last = S.msgs.filter(function (m) { return m.r === 'a'; }).pop();
+        ended = true; closeEar();
+        if (s === 'end') { byVoice = false; stay(); report('交信を終了します。'); }
+        else if (s === 'again' && last) { byVoice = true; if (last.h) { delete last.h; save(); render(); } Voice.say(last.x, true); }
+        else send(x, true);
+      },
       over: function (why) {
         var loop = byVoice;
         ended = true; closeEar(); byVoice = false; stay();
@@ -343,11 +430,25 @@ var App = (function () {
   Voice.on('cut', function (done) {
     var t = talk, m; talk = null;
     if (!t) return;
-    t.h = t.ends[done - t.base] || t.ends[t.ends.length - 1] || 0;
+    t.h = done < t.base ? 0 : t.ends[done - t.base] || t.ends[t.ends.length - 1] || 0;
     m = S.msgs.filter(function (x) { return x.id === t.id; })[0];
     if (m && t.h && t.h < m.x.length) { m.h = t.h; save(); if (typing) dirty = true; else render(); }
   });
-  Voice.on('state', function (on) { if (!on && !busy) talk = null; document.body.classList.toggle('speaking', on); stay(); if (!on) setTimeout(resumeEar, 250); });
+  /** 話しているあいだ、核の輪を声の波形にする。左右は同じ形 */
+  var beating = false;
+  function beat() {
+    var on = Voice.speaking(), w = on && !turn && !calm ? Voice.wave() : null, top = 0, d = '';
+    document.body.classList.toggle('own', !!w);
+    if (w) {
+      for (var i = 0; i < 96; i++) {
+        var v = w[(i <= 48 ? i : 96 - i) * 10], a = i / 48 * Math.PI - Math.PI / 2, q = 54 + Math.max(-16, Math.min(24, v * 70));
+        top = Math.max(top, Math.abs(v)); d += (i ? 'L' : 'M') + (Math.cos(a) * q).toFixed(1) + ' ' + (Math.sin(a) * q).toFixed(1);
+      }
+      $('wave').setAttribute('d', d + 'Z'); $('eye').style.transform = 'scale(' + (1 + Math.min(1, top * 1.6)).toFixed(2) + ')';
+    }
+    if (on) requestAnimationFrame(beat); else { beating = false; if (!turn) $('eye').style.transform = ''; }
+  }
+  Voice.on('state', function (on) { if (on && !beating) { beating = true; requestAnimationFrame(beat); } if (!on && !busy) talk = null; document.body.classList.toggle('speaking', on); stay(); if (!on) setTimeout(resumeEar, 250); });
   /** はじめてマイクを使うとき、許可をたずねる画面から戻ってきた */
   Link.on('mic', function (v) { if (v.ok) { cfg = Link.config(); listen(); } else if (!turn) note('マイクが許可されていません。スマホの設定で、A.D.A にマイクを許可してください。', true); });
 
@@ -378,9 +479,11 @@ var App = (function () {
     $('hPower').textContent = d.battery >= 0 ? '電力 ' + d.battery + '%' + (d.charging ? '+' : '') : '';
     $('hPower').classList.toggle('low', d.battery >= 0 && d.battery <= 20 && !d.charging);
     $('hTasks').hidden = !n; $('hTasks').textContent = '予告 ' + n;
+    $('hGoals').hidden = !aims().length; $('hGoals').textContent = '目標 ' + aims().length;
     $('hClock').textContent = hm(Date.now());
   }
   $('hTasks').onclick = function () { openDrawer('drawer'); $('sTasks').scrollIntoView(); };
+  $('hGoals').onclick = function () { openDrawer('drawer'); $('sGoals').scrollIntoView(); };
 
   // ───────── 設定 ─────────
   function openDrawer(id) { ['drawer', 'finder'].forEach(function (d) { $(d).classList.toggle('open', d === id); $(d).inert = d !== id; }); if (id) { if (turn) turn.stop(); Voice.sfx('line'); } }
@@ -390,12 +493,14 @@ var App = (function () {
     $('bVoice').classList.toggle('off', !P.voice); $('bVoice').setAttribute('aria-pressed', String(P.voice));
     if (document.activeElement !== $('cs')) $('cs').value = S.name.x;
     $('vRate').value = P.rate; $('vRateV').textContent = P.rate.toFixed(2); $('vPitch').value = P.pitch; $('vPitchV').textContent = P.pitch.toFixed(2); $('vLilt').value = P.lilt; $('vLiltV').textContent = P.lilt.toFixed(2);
-    fillMemo(); fillTasks(); fillLink(); fillTimes();
+    fillMemo(); fillTasks(); fillGoals(); fillLink(); fillTimes();
     $('about').textContent = 'A.D.A ' + (cfg.version || '');
   }
   function fillMemo() {
     if (document.activeElement !== $('memo')) $('memo').value = S.memo.x;
     $('memInfo').textContent = '会話 ' + S.msgs.length + ' 件、記憶 ' + S.memo.x.length + ' 字。' + (Link.phone ? cfg.pc ? 'このスマホと、つないだ PC に保存しています。' : 'このスマホに保存しています。' : 'この PC に保存しています。');
+    var b = Core.bond(S.msgs);
+    $('bond').textContent = '学習の段階：' + b.name + '（交信 ' + b.days + ' 日、発言 ' + b.talks + ' 回）。交信を重ねると、A.D.A の言葉の選び方が少しずつ変わります。';
   }
   function fillTasks() {
     var box = $('tasks'), all = live();
@@ -408,6 +513,22 @@ var App = (function () {
       d.appendChild(t); d.appendChild(b); box.appendChild(d);
     });
   }
+  function fillGoals() {
+    var box = $('goals'), left = aims(), won = S.goals.filter(function (k) { return k.d > Date.now() - 86400000 && !k.off; }).slice(-5);
+    box.textContent = '';
+    if (!left.length && !won.length) box.appendChild(el('p', 'nt', '目標はありません。「牛乳を買うのを覚えておいて」のように頼むと、ここに並びます。'));
+    left.concat(won).forEach(function (k) {
+      var d = el('div', 'item' + (k.d ? ' won' : '')), t = el('div', '', k.x);
+      d.appendChild(t);
+      if (!k.d) [['達成', 'ok', false], ['やめる', '', true]].forEach(function (a) {
+        var b = el('button', a[1], a[0]);
+        b.onclick = function () { finish(k.id, a[2]); if (!a[2]) Voice.sfx('ok'); fillGoals(); hud(); changed(); };
+        d.appendChild(b);
+      });
+      box.appendChild(d);
+    });
+  }
+  $('goalForm').onsubmit = function (e) { e.preventDefault(); var x = $('goalIn').value.trim(); if (!x) return; aim(x, Date.now()); $('goalIn').value = ''; fillGoals(); hud(); changed(); };
   function fillTimes() {
     if (!Link.phone) return;
     var box = $('times');
@@ -538,7 +659,7 @@ var App = (function () {
   function resume() {
     if (!booted) return;
     if (Date.now() - acted > 3600000) poke();
-    here = true; down = ''; cfg = Link.config(); inbox(); bells(); hud(); sync().then(function () { if (!down || cfg.api) hello(); });
+    here = true; down = ''; cfg = Link.config(); snoozed(); inbox(); bells(); hud(); sync().then(function () { if (!down || cfg.api) hello(); });
   }
   /** 閉じているあいだに届いた定期通信を、会話に入れる */
   function inbox() {
@@ -573,7 +694,7 @@ var App = (function () {
   }
   function boot() {
     var pace = Link.phone && S.msgs.length ? 70 : 230;              // スマホの 2 回目からは手短に
-    $('start').hidden = true; Voice.wake(); Voice.sfx('boot');
+    $('start').hidden = true; Voice.wake(); Voice.sfx('boot'); snoozed(); Core.sweep(S, Date.now());
     var ready = Promise.all([sync(), Link.phone ? null : Link.call('GET', 'claude').then(function (c) { claude = c; }, function () {})]);
     if (!Link.phone) Link.call('GET', 'start').then(function (r) { cfg.version = r.version; }, function () {});
     wait(pace).then(function () { return Link.phone && S.msgs.length ? Promise.race([ready, wait(600)]) : ready; }).then(function () {

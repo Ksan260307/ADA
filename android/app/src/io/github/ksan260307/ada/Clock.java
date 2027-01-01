@@ -14,6 +14,7 @@ import android.content.Intent;
 import android.media.AudioAttributes;
 import android.os.Build;
 import android.provider.Settings;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -23,8 +24,9 @@ import java.util.Calendar;
 
 /** 予告と定期通信の時刻を待つ。アプリが閉じていても、スマホを再起動しても続く */
 public class Clock extends BroadcastReceiver {
-  static final String BELL = "bell", BRIEF = "brief", ALARMS = "alarms.json", PLAN = "plan.json", INBOX = "inbox.json";
-  private static final String RING = "ada.RING", CALL = "ada.CALL";
+  static final String BELL = "bell", BRIEF = "brief", ALARMS = "alarms.json", PLAN = "plan.json", INBOX = "inbox.json", AGAIN = "again.json";
+  private static final String RING = "ada.RING", CALL = "ada.CALL", SNOOZE = "ada.SNOOZE";
+  private static final long WAIT = 600000;
   private static final int SLOTS = 3, JOB = 7;
   private static final Object LOCK = new Object();
 
@@ -32,6 +34,7 @@ public class Clock extends BroadcastReceiver {
     String what = i.getAction();
     if (RING.equals(what)) ring(c);
     else if (CALL.equals(what)) { plan(c); call(c); }
+    else if (SNOOZE.equals(what)) snooze(c, i.getStringExtra("id"), i.getStringExtra("x"));
     else { ring(c); plan(c); }                                          // 再起動、時刻合わせ、アプリの更新のあと
   }
 
@@ -39,9 +42,37 @@ public class Clock extends BroadcastReceiver {
   /** 画面から、いま有効な予告の全部を受け取る */
   static void alarms(Context c, String json) {
     synchronized (LOCK) {
+      JSONArray all = array(json), again = array(Box.read(c, AGAIN));     // 通知で「再通知」を押した分は、画面が受け取るまで落とさない
+      for (int n = 0; n < again.length(); n++) if (again.optJSONObject(n).optLong("at") > System.currentTimeMillis()) all.put(again.optJSONObject(n));
+      json = all.toString();
       if (json.equals(Box.read(c, ALARMS))) return;
       Box.write(c, ALARMS, json);
       next(c);
+    }
+  }
+  /** 通知の「10分後に再通知」。画面を開かずに、予告を立て直す */
+  private static void snooze(Context c, String from, String x) {
+    if (from == null || x == null) return;
+    long t = System.currentTimeMillis();
+    synchronized (LOCK) {
+      JSONArray again = array(Box.read(c, AGAIN)), all = array(Box.read(c, ALARMS));
+      try {
+        JSONObject k = new JSONObject().put("id", Long.toString(t, 36) + "-again").put("from", from).put("x", x).put("t", t).put("at", t + WAIT);
+        again.put(k); all.put(k);
+      } catch (JSONException e) { return; }
+      Box.write(c, AGAIN, again.toString());
+      Box.write(c, ALARMS, all.toString());
+      next(c);
+    }
+    notes(c).cancel(BELL, from.hashCode());
+    Toast.makeText(c, "A.D.A：10分後に再通知します。", Toast.LENGTH_SHORT).show();
+  }
+  /** 立て直した予告を、画面に渡す */
+  static String snoozed(Context c) {
+    synchronized (LOCK) {
+      String s = array(Box.read(c, AGAIN)).toString();
+      if (!s.equals("[]")) Box.write(c, AGAIN, "[]");
+      return s;
     }
   }
   /** 時刻の来たものを知らせ、残りのうち、いちばん早いものを待つ */
@@ -53,7 +84,11 @@ public class Clock extends BroadcastReceiver {
         JSONObject k = all.optJSONObject(n);
         if (k == null) continue;
         if (k.optLong("at") > now + 500) { rest.put(k); continue; }
-        if (!MainActivity.front) notify(c, BELL, k.optString("id").hashCode(), "予告", k.optString("x"), k.optLong("at"));
+        if (!MainActivity.front) {
+          Intent i = new Intent(c, Clock.class).setAction(SNOOZE).putExtra("id", k.optString("id")).putExtra("x", k.optString("x"));
+          notify(c, BELL, k.optString("id").hashCode(), "予告", k.optString("x"), k.optLong("at"),
+              PendingIntent.getBroadcast(c, k.optString("id").hashCode(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        }
       }
       if (rest.length() != all.length()) Box.write(c, ALARMS, rest.toString());
       next(c);
@@ -123,7 +158,8 @@ public class Clock extends BroadcastReceiver {
 
   // ───────── 通知 ─────────
   static boolean allowed(Context c) { return notes(c).areNotificationsEnabled(); }
-  static void notify(Context c, String channel, int id, String title, String text, long when) {
+  static void notify(Context c, String channel, int id, String title, String text, long when) { notify(c, channel, id, title, text, when, null); }
+  private static void notify(Context c, String channel, int id, String title, String text, long when, PendingIntent again) {
     NotificationManager m = notes(c);
     NotificationChannel h = new NotificationChannel(channel, channel.equals(BELL) ? "予告" : "定期通信", channel.equals(BELL) ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT);
     if (channel.equals(BELL)) {
@@ -133,9 +169,11 @@ public class Clock extends BroadcastReceiver {
     }
     m.createNotificationChannel(h);
     PendingIntent open = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    m.notify(channel, id, new Notification.Builder(c, channel).setSmallIcon(R.drawable.bell).setColor(0xFF00B8C4).setContentTitle("A.D.A　" + title).setContentText(text)
+    Notification.Builder b = new Notification.Builder(c, channel).setSmallIcon(R.drawable.bell).setColor(0xFF00B8C4).setContentTitle("A.D.A　" + title).setContentText(text)
         .setStyle(new Notification.BigTextStyle().bigText(text)).setWhen(when).setShowWhen(true).setContentIntent(open).setAutoCancel(true)
-        .setCategory(channel.equals(BELL) ? Notification.CATEGORY_REMINDER : Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE).build());
+        .setCategory(channel.equals(BELL) ? Notification.CATEGORY_REMINDER : Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE);
+    if (again != null) b.addAction(new Notification.Action.Builder(null, "10分後に再通知", again).build());
+    m.notify(channel, id, b.build());
   }
   private static NotificationManager notes(Context c) { return (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE); }
   static void clear(Context c) { notes(c).cancelAll(); }

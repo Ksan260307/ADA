@@ -19,7 +19,7 @@
       <button class="ib" id="bFind" aria-label="過去ログを検索"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 6 6"/></svg></button>
       <button class="ib" id="bSet" aria-label="設定"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button>
     </div>
-    <div class="hud" id="hud" aria-label="端末の状態"><span id="hLink">LINK ---</span><span id="hPower"></span><button id="hTasks" hidden></button><span id="hClock"></span></div>
+    <div class="hud" id="hud" aria-label="端末の状態"><span id="hLink">LINK ---</span><span id="hPower"></span><button id="hTasks" hidden></button><button id="hGoals" hidden></button><span id="hClock"></span></div>
   </header>
 
   <div class="stage">
@@ -29,12 +29,13 @@
         <g class="r2"><circle r="90" stroke-width="3" stroke-dasharray="70 18 12 18 40 30"/></g>
         <g class="r3"><path d="M60.6 35 0 70-60.6 35v-70L0-70 60.6-35Z" stroke-width="1.2"/><path d="M0-70V-84M0 70v14M60.6 35l12 7M-60.6 35l-12 7M60.6-35l12-7M-60.6-35l-12-7" stroke-width="1.2"/></g>
         <circle class="pulse" r="42" stroke-width="1.5"/>
+        <path id="wave" stroke-width="2"/>
         <circle r="40" stroke-width="1.5"/>
         <g id="eye"><circle class="eye" r="12"/></g>
       </svg>
     </div>
     <main id="log"><div class="inner"><button id="more" hidden>さらに前の記録を表示</button><div id="lines"></div></div></main>
-    <div id="hear" hidden><p class="hs" id="hsay">受信中</p><p id="heard" aria-live="polite"></p><div id="hacts" hidden><button class="btn" id="hfix">文字で直す</button><button class="btn" id="hnow">すぐ送る</button></div><p class="hn">話し終えると送信します。画面に触れると中止します。</p></div>
+    <div id="hear" hidden><p class="hs" id="hsay">受信中</p><p id="heard" aria-live="polite"></p><div id="hopts" class="chips" hidden></div><div id="hacts" hidden><button class="btn" id="hfix">文字で直す</button><button class="btn" id="hnow">すぐ送る</button></div><p class="hn">話し終えると送信します。「交信終了」で終わり、「もう一度」で聞き直せます。画面に触れると中止します。</p></div>
   </div>
 
   <footer>
@@ -100,9 +101,17 @@
     </div>
     <span class="lab">会話が途切れたとき話しかける（画面を開いているあいだ）</span>
     <div class="seg" data-k="idle"><button data-v="0">なし</button><button data-v="5">5分</button><button data-v="15">15分</button><button data-v="30">30分</button></div>
+    <span class="lab">端末の異常を声で知らせる（電力の低下、通信の途絶）</span>
+    <div class="seg" data-k="watch"><button data-v="1">オン</button><button data-v="0">オフ</button></div>
   </section>
 
   <section id="sTasks"><h3>予告</h3><div id="tasks"></div></section>
+
+  <section id="sGoals">
+    <h3>目標</h3>
+    <div id="goals"></div>
+    <form id="goalForm" autocomplete="off"><input class="tx" id="goalIn" maxlength="200" placeholder="目標を足す" aria-label="足す目標" enterkeyhint="done"><button class="btn" type="submit">登録</button></form>
+  </section>
 
   <section>
     <h3>演出</h3>
@@ -117,6 +126,7 @@
     <label class="nt" for="memo">A.D.A が次回に引き継ぐ内容。直接書き換えられます。</label>
     <textarea class="tx" id="memo" placeholder="まだ記憶はありません"></textarea>
     <p class="st" id="memInfo"></p>
+    <p class="st" id="bond"></p>
     <button class="btn" id="bMemo">今すぐ記憶を整理</button>
     <button class="btn danger" id="bWipe">会話ログと記憶を消去</button>
     <button class="btn danger" id="bWipe2" hidden>本当に消去する（つないだ PC とスマホからも消えます）</button>

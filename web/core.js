@@ -1,11 +1,11 @@
 /* 記録の形と決まり。画面・PC のサーバー・テストで同じものを使う。画面や通信には触らない */
 var Core = (function () {
   'use strict';
-  var MAX_TEXT = 8000, MAX_MEMO = 3000, MAX_NAME = 24, MAX_TASKS = 200, MAX_GONE = 500;
+  var MAX_TEXT = 8000, MAX_MEMO = 3000, MAX_NAME = 24, MAX_TASKS = 200, MAX_GONE = 500, MAX_GOALS = 200;
   var DAY = 86400000;
 
   function newId(t) { return (t || Date.now()).toString(36) + Math.random().toString(36).slice(2, 8); }
-  function empty() { return { v: 1, msgs: [], memo: { x: '', t: 0, upto: 0 }, name: { x: 'オペレーター', t: 0 }, tasks: [], gone: [], wiped: 0 }; }
+  function empty() { return { v: 1, msgs: [], memo: { x: '', t: 0, upto: 0 }, name: { x: 'オペレーター', t: 0 }, tasks: [], goals: [], gone: [], wiped: 0 }; }
 
   // ───────── 受け取ったものを、決まった形にそろえる ─────────
   var time = function (v) { v = Number(v); return v > 0 && v < 1e14 ? Math.floor(v) : 0; };
@@ -16,12 +16,27 @@ var Core = (function () {
     var o = { id: m.id, r: m.r, x: text(m.x, MAX_TEXT), t: time(m.t) };
     if (m.c) o.c = 1;                                                // 定期通信で届いたもの
     if (m.h > 0 && m.h < o.x.length) o.h = Math.floor(m.h);          // 声で伝えた所まで。続きは、さえぎられて聞かれていない
+    if (m.w) o.w = 1;                                                // 警告
+    var q = choices(m.q);
+    if (q.length) o.q = q;                                           // 答えの候補。いちばん新しい発言のときだけ、ボタンになる
     return o;
+  }
+  /** 答えの候補は 2〜4 個。形が合わなければ、なし */
+  function choices(v) {
+    var q = (Array.isArray(v) ? v : []).map(function (x) { return text(x, 16).trim(); }).filter(function (x, i, all) { return x && all.indexOf(x) === i; });
+    return q.length > 1 && q.length < 5 ? q : [];
   }
   function cleanTask(k) {
     if (!k || typeof k !== 'object' || !goodId(k.id) || !time(k.at) || !text(k.x, 1)) return null;
     var o = { id: k.id, at: time(k.at), x: text(k.x, 200), t: time(k.t) };
     if (k.off) o.off = 1;                                            // 取り消した、または知らせ終えた
+    return o;
+  }
+  /** 時刻のない用件。d は終わった時刻、off は達成ではなく取り消し */
+  function cleanGoal(k) {
+    if (!k || typeof k !== 'object' || !goodId(k.id) || !time(k.t) || !text(k.x, 1)) return null;
+    var o = { id: k.id, x: text(k.x, 200), t: time(k.t) };
+    if (time(k.d)) { o.d = time(k.d); if (k.off) o.off = 1; }
     return o;
   }
   function cleanGone(k) { return k && goodId(k.id) && time(k.t) ? { id: k.id, t: time(k.t) } : null; }
@@ -31,7 +46,7 @@ var Core = (function () {
     return {
       memo: { x: text(memo.x, MAX_MEMO), t: time(memo.t), upto: time(memo.upto) },
       name: text(name.x, MAX_NAME).trim() ? { x: text(name.x, MAX_NAME).trim(), t: time(name.t) } : e.name,
-      tasks: list(d.tasks, cleanTask).slice(-MAX_TASKS), gone: list(d.gone, cleanGone).slice(-MAX_GONE), wiped: time(d.wiped)
+      tasks: list(d.tasks, cleanTask).slice(-MAX_TASKS), goals: list(d.goals, cleanGoal).slice(-MAX_GOALS), gone: list(d.gone, cleanGone).slice(-MAX_GONE), wiped: time(d.wiped)
     };
   }
   function clean(raw) {
@@ -62,10 +77,21 @@ var Core = (function () {
       if (!h) by[k.id] = k; else if (k.off && !h.off) by[k.id] = k;
     });
     s.tasks = Object.keys(by).map(function (id) { return by[id]; }).sort(function (a, b) { return a.at - b.at || (a.id < b.id ? -1 : 1); });
+    s.goals = joinGoals(s.goals.concat(d.goals), s.wiped);
     drop(s, d.gone);
     return JSON.stringify(small(s)) !== before;
   }
-  function small(s) { return { memo: s.memo, name: s.name, tasks: s.tasks, gone: s.gone, wiped: s.wiped }; }
+  /** 終わった印は、先に付いたほうを残す */
+  function joinGoals(all, wiped) {
+    var by = {};
+    all.forEach(function (k) {
+      var h = by[k.id];
+      if (wiped && k.t <= wiped) return;
+      if (!h || (k.d && (!h.d || k.d < h.d || (k.d === h.d && k.off && !h.off)))) by[k.id] = k;
+    });
+    return Object.keys(by).map(function (id) { return by[id]; }).sort(function (a, b) { return a.t - b.t || (a.id < b.id ? -1 : 1); });
+  }
+  function small(s) { return { memo: s.memo, name: s.name, tasks: s.tasks, goals: s.goals, gone: s.gone, wiped: s.wiped }; }
   /** 1 つずつ消す。[{ id, t: 消した時刻 }] の印が残るので、つながった先でも消える */
   function drop(s, marks) {
     var by = {};
@@ -78,11 +104,25 @@ var Core = (function () {
     s.wiped = Math.max(s.wiped, t);
     s.msgs = s.msgs.filter(function (m) { return m.t > s.wiped; });
     s.tasks = s.tasks.filter(function (k) { return k.t > s.wiped; });
+    s.goals = s.goals.filter(function (k) { return k.t > s.wiped; });
     s.gone = s.gone.filter(function (k) { return k.t > s.wiped; });
     if (s.memo.t <= s.wiped) s.memo = { x: '', t: s.wiped, upto: 0 };
   }
-  /** 古い予告を片付ける。終わってから 3 日は、つながった先に「終わった」と伝えるために残す */
-  function sweep(s, now) { s.tasks = s.tasks.filter(function (k) { return k.at > now - 3 * DAY; }); }
+  /** 古い予告と、終わった目標を片付ける。しばらくは、つながった先に「終わった」と伝えるために残す */
+  function sweep(s, now) {
+    s.tasks = s.tasks.filter(function (k) { return k.at > now - 3 * DAY; });
+    s.goals = s.goals.filter(function (k) { return !k.d || k.d > now - 60 * DAY; });
+  }
+
+  // ───────── 学習の段階。話した日数と回数だけで決まるので、どの端末でも同じになる ─────────
+  var STAGES = [['初期', 0, 0], ['適応', 3, 20], ['同調', 14, 120]];
+  function bond(msgs) {
+    var days = {}, talks = 0, stage = 0;
+    msgs.forEach(function (m) { if (m.r === 'u') { var d = new Date(m.t); days[d.getFullYear() * 400 + d.getMonth() * 31 + d.getDate()] = 1; talks++; } });
+    var n = Object.keys(days).length;
+    STAGES.forEach(function (s, i) { if (n >= s[1] && talks >= s[2]) stage = i; });
+    return { stage: stage, name: STAGES[stage][0], days: n, talks: talks };
+  }
 
   // ───────── 前の A.D.A（Claude の画面の中で動く版）の記録を読む ─────────
   function fromOld(d) {
@@ -142,7 +182,7 @@ var Core = (function () {
     return out;
   }
 
-  // ───────── 返事の中の合図（予告、取消、呼称） ─────────
+  // ───────── 返事の中の合図（予告、目標、達成、取消、選択、警告、呼称） ─────────
   var two = function (n) { return (n < 10 ? '0' : '') + n; };
   function stamp(t) { var d = new Date(t); return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); }
   function at(s) {
@@ -151,17 +191,21 @@ var Core = (function () {
     var d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
     return d.getMonth() === m[2] - 1 && d.getDate() === +m[3] && +m[4] < 24 && +m[5] < 60 ? d.getTime() : 0;
   }
-  /** 合図を抜いた文と、頼まれた予告・取消・呼び名に分ける */
+  /** 合図を抜いた文と、頼まれたことに分ける。取消は、予告と目標のどちらの番号でもよい */
   function readReply(raw) {
-    var adds = [], drops = [], name = '';
-    var x = String(raw || '').replace(/\[\[\s*(予告|取消|呼称)\s*([^\]]*)\]\]/g, function (_all, what, rest) {
+    var adds = [], drops = [], goals = [], wins = [], ask = [], warn = false, name = '';
+    var x = String(raw || '').replace(/\[\[\s*(予告|取消|呼称|目標|達成|選択|警告)\s*([^\]]*)\]\]/g, function (_all, what, rest) {
+      if (what === '警告') { warn = true; return ''; }
+      if (what === '選択') { ask = choices(rest.split(/[|｜]/)); return ''; }
+      if (what === '目標') { var goal = rest.trim().slice(0, 200); if (goal) goals.push(goal); return ''; }
+      if (what === '達成') { if (goodId(rest.trim())) wins.push(rest.trim()); return ''; }
       if (what === '取消') { if (goodId(rest.trim())) drops.push(rest.trim()); return ''; }
       if (what === '呼称') { name = rest.replace(/[\s\[|｜]+/g, ' ').trim().slice(0, MAX_NAME); return ''; }
       var i = rest.search(/[|｜]/), t = i > 0 ? at(rest.slice(0, i)) : 0, say = i > 0 ? rest.slice(i + 1).trim().slice(0, 200) : '';
       if (t && say) adds.push({ at: t, x: say });
       return '';
     });
-    return { text: tidy(x), adds: adds, drops: drops, name: name };
+    return { text: tidy(x), adds: adds, drops: drops, goals: goals, wins: wins, ask: ask, warn: warn, name: name };
   }
   function tidy(x) { return x.replace(/^\s*A\.?D\.?A\.?\s*[:：]\s*/i, '').replace(/\*\*/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(); }
   /** 書きかけの返事のうち、もう見せてよい所まで。閉じていない合図は見せない */
@@ -169,6 +213,14 @@ var Core = (function () {
     var x = readReply(raw).text, i = x.indexOf('[[');
     if (i >= 0) x = x.slice(0, i);
     return x.replace(/\[$/, '').replace(/\s+$/, '');
+  }
+
+  /** 声だけで済む合図。言葉がそれだけのときに限る（文の中に出てきたものは、ふつうの発言） */
+  function signal(x) {
+    x = String(x).replace(/[\s、。，．！？!?・]/g, '');
+    if (/^(以上|(交信|通信|会話)を?(終了|終わり|おわり|終わる)(です|する|します|して|してください)?|待機(して|してください|せよ)?)$/.test(x)) return 'end';
+    if (/^((もう一度|もう一回|もういっかい)(言って|お願い|読んで|聞かせて)?(ください|します)?|復唱(して|してください|せよ)?|(繰り返|くりかえ)して(ください)?)$/.test(x)) return 'again';
+    return '';
   }
 
   // ───────── 読み上げ ─────────
@@ -183,7 +235,7 @@ var Core = (function () {
   }
 
   return {
-    newId: newId, empty: empty, clean: clean, cleanMsg: cleanMsg, cleanSmall: cleanSmall, addMsgs: addMsgs, mergeSmall: mergeSmall, small: small, drop: drop, wipe: wipe, sweep: sweep,
+    newId: newId, empty: empty, clean: clean, cleanMsg: cleanMsg, cleanSmall: cleanSmall, addMsgs: addMsgs, mergeSmall: mergeSmall, small: small, drop: drop, wipe: wipe, sweep: sweep, bond: bond, signal: signal,
     fromOld: fromOld, pieces: pieces, recall: recall, search: search, stamp: stamp, readReply: readReply, visible: visible, speakable: speakable, sentenceEnd: sentenceEnd,
     MAX_TEXT: MAX_TEXT, MAX_MEMO: MAX_MEMO, MAX_NAME: MAX_NAME
   };

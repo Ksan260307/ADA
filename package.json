@@ -1,6 +1,6 @@
 {
   "name": "ada",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "description": "記憶を持ち、声で話せる戦術支援 AI の端末。PC とスマホで同じ記憶を使う",
   "license": "UNLICENSED",
