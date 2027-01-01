@@ -1,0 +1,11 @@
+# 会話の記録と記憶、スマホ用の合言葉
+/data/
+# 署名の鍵と、作ったアプリ
+key/
+*.p12
+*.jks
+*.keystore
+password.txt
+*.apk
+/android/out/
+node_modules/

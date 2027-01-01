@@ -1,0 +1,180 @@
+/* 記録の形と決まり。画面・PC のサーバー・テストで同じものを使う。画面や通信には触らない */
+var Core = (function () {
+  'use strict';
+  var MAX_TEXT = 8000, MAX_MEMO = 3000, MAX_NAME = 24, MAX_TASKS = 200;
+  var DAY = 86400000;
+
+  function newId(t) { return (t || Date.now()).toString(36) + Math.random().toString(36).slice(2, 8); }
+  function empty() { return { v: 1, msgs: [], memo: { x: '', t: 0, upto: 0 }, name: { x: 'オペレーター', t: 0 }, tasks: [], wiped: 0 }; }
+
+  // ───────── 受け取ったものを、決まった形にそろえる ─────────
+  var time = function (v) { v = Number(v); return v > 0 && v < 1e14 ? Math.floor(v) : 0; };
+  var text = function (v, max) { return typeof v === 'string' ? v.slice(0, max) : ''; };
+  var goodId = function (v) { return typeof v === 'string' && /^[\w-]{1,40}$/.test(v); };
+  function cleanMsg(m) {
+    if (!m || typeof m !== 'object' || !goodId(m.id) || (m.r !== 'u' && m.r !== 'a') || !time(m.t) || !text(m.x, 1)) return null;
+    var o = { id: m.id, r: m.r, x: text(m.x, MAX_TEXT), t: time(m.t) };
+    if (m.c) o.c = 1;                                                // 定期通信で届いたもの
+    return o;
+  }
+  function cleanTask(k) {
+    if (!k || typeof k !== 'object' || !goodId(k.id) || !time(k.at) || !text(k.x, 1)) return null;
+    var o = { id: k.id, at: time(k.at), x: text(k.x, 200), t: time(k.t) };
+    if (k.off) o.off = 1;                                            // 取り消した、または知らせ終えた
+    return o;
+  }
+  var list = function (v, fn) { return Array.isArray(v) ? v.map(fn).filter(Boolean) : []; };
+  function cleanSmall(raw) {
+    var d = raw && typeof raw === 'object' ? raw : {}, e = empty(), memo = d.memo || {}, name = d.name || {};
+    return {
+      memo: { x: text(memo.x, MAX_MEMO), t: time(memo.t), upto: time(memo.upto) },
+      name: text(name.x, MAX_NAME).trim() ? { x: text(name.x, MAX_NAME).trim(), t: time(name.t) } : e.name,
+      tasks: list(d.tasks, cleanTask).slice(-MAX_TASKS), wiped: time(d.wiped)
+    };
+  }
+  function clean(raw) {
+    var s = Object.assign(empty(), cleanSmall(raw));
+    addMsgs(s, raw && raw.msgs);
+    return s;
+  }
+
+  // ───────── 2 つの場所で進んだ記録を合わせる（どちらから合わせても同じ答えになる） ─────────
+  /** まだ持っていない会話だけを足し、足したものを返す */
+  function addMsgs(s, msgs) {
+    var have = {}, added = [];
+    s.msgs.forEach(function (m) { have[m.id] = 1; });
+    list(msgs, cleanMsg).forEach(function (m) { if (!have[m.id] && m.t > s.wiped) { have[m.id] = 1; added.push(m); } });
+    if (added.length) s.msgs = s.msgs.concat(added).sort(function (a, b) { return a.t - b.t || (a.id < b.id ? -1 : 1); });
+    return added;
+  }
+  var newer = function (a, b) { return b.t > a.t || (b.t === a.t && b.x > a.x) ? b : a; };
+  /** 会話のほか（記憶、呼び名、予告、消去の印）。変わったら true */
+  function mergeSmall(s, raw) {
+    var d = cleanSmall(raw), before = JSON.stringify(small(s)), by = {};
+    if (d.wiped > s.wiped) wipe(s, d.wiped);
+    if (d.memo.t > s.wiped || !s.wiped) s.memo = newer(s.memo, d.memo);
+    s.name = newer(s.name, d.name);
+    s.tasks.concat(d.tasks).forEach(function (k) {
+      var h = by[k.id];
+      if (k.t <= s.wiped && s.wiped) return;
+      if (!h) by[k.id] = k; else if (k.off && !h.off) by[k.id] = k;
+    });
+    s.tasks = Object.keys(by).map(function (id) { return by[id]; }).sort(function (a, b) { return a.at - b.at || (a.id < b.id ? -1 : 1); });
+    return JSON.stringify(small(s)) !== before;
+  }
+  function small(s) { return { memo: s.memo, name: s.name, tasks: s.tasks, wiped: s.wiped }; }
+  /** その時刻までの会話と記憶と予告を消す。印が残るので、つながった先でも消える */
+  function wipe(s, t) {
+    s.wiped = Math.max(s.wiped, t);
+    s.msgs = s.msgs.filter(function (m) { return m.t > s.wiped; });
+    s.tasks = s.tasks.filter(function (k) { return k.t > s.wiped; });
+    if (s.memo.t <= s.wiped) s.memo = { x: '', t: s.wiped, upto: 0 };
+  }
+  /** 古い予告を片付ける。終わってから 3 日は、つながった先に「終わった」と伝えるために残す */
+  function sweep(s, now) { s.tasks = s.tasks.filter(function (k) { return k.at > now - 3 * DAY; }); }
+
+  // ───────── 前の A.D.A（Claude の画面の中で動く版）の記録を読む ─────────
+  function fromOld(d) {
+    if (!d || typeof d !== 'object' || !Array.isArray(d.msgs) || (d.msgs[0] && d.msgs[0].id)) return null;
+    var seen = {}, s = empty(), p = d.prefs || {};
+    d.msgs.forEach(function (m) {
+      if (!m || (m.r !== 'u' && m.r !== 'a') || !time(m.t)) return;
+      var id = 'old-' + time(m.t).toString(36) + m.r;
+      while (seen[id]) id += 'x';
+      seen[id] = 1;
+      addMsgs(s, [{ id: id, r: m.r, x: m.x, t: m.t, c: m.c }]);
+    });
+    if (typeof d.memo === 'string') s.memo = { x: d.memo.slice(0, MAX_MEMO), t: time(d.lastSeen) || 1, upto: time(d.memoUpto) };
+    if (typeof p.callsign === 'string' && p.callsign.trim()) s.name = { x: p.callsign.trim().slice(0, MAX_NAME), t: time(d.lastSeen) || 1 };
+    return s;
+  }
+
+  // ───────── 前に話したことを思い出す ─────────
+  var grams = typeof WeakMap === 'function' ? new WeakMap() : null;
+  /** 2 文字ずつの切れはし。ひらがなだけのもの（です、ます など）は手がかりにならないので使わない */
+  function pieces(x) {
+    var out = {}, words = String(x).toLowerCase().split(/[\s、。，．・！？!?「」『』（）()\[\]…〜~:：;；"'`|\/\\*#=+<>-]+/);
+    words.forEach(function (w) {
+      if (/^[a-z0-9_.]+$/.test(w)) { if (w.length > 1) out[w] = 1; return; }
+      for (var i = 0; i + 1 < w.length; i++) { var g = w.substr(i, 2); if (!/^[\u3040-\u309f\u30fc]+$/.test(g)) out[g] = 1; }
+    });
+    return Object.keys(out);
+  }
+  function piecesOf(m) {
+    if (!grams) return pieces(m.x);
+    var g = grams.get(m);
+    if (!g) grams.set(m, g = pieces(m.x));
+    return g;
+  }
+  /** ask に近い会話を、古い順に limit 個まで。skip は、もう会話として渡している新しいほうの数 */
+  function recall(msgs, ask, skip, limit) {
+    var old = msgs.slice(0, Math.max(0, msgs.length - skip)), want = {}, count = {}, any = false;
+    pieces(ask).forEach(function (g) { want[g] = 1; any = true; });
+    if (!any || !old.length) return [];
+    old.forEach(function (m) { piecesOf(m).forEach(function (g) { if (want[g]) count[g] = (count[g] || 0) + 1; }); });
+    return old.map(function (m) {
+      var g = piecesOf(m), score = 0, hit = 0;
+      g.forEach(function (p) { if (want[p]) { hit++; score += Math.log(1 + old.length / count[p]); } });
+      return { m: m, hit: hit, score: score / Math.sqrt(8 + g.length) };
+    }).filter(function (r) { return r.hit >= 2 || (r.hit && Object.keys(want).length < 3); })
+      .sort(function (a, b) { return b.score - a.score || b.m.t - a.m.t; }).slice(0, limit)
+      .sort(function (a, b) { return a.m.t - b.m.t; }).map(function (r) { return r.m; });
+  }
+  /** 画面の検索。空白で区切った語を全部ふくむ会話を、新しい順に */
+  function search(msgs, words, limit) {
+    var w = String(words).toLowerCase().split(/\s+/).filter(Boolean), out = [];
+    if (!w.length) return out;
+    for (var i = msgs.length - 1; i >= 0 && out.length < limit; i--) {
+      var x = msgs[i].x.toLowerCase();
+      if (w.every(function (q) { return x.indexOf(q) >= 0; })) out.push(msgs[i]);
+    }
+    return out;
+  }
+
+  // ───────── 返事の中の合図（予告、取消、呼称） ─────────
+  var two = function (n) { return (n < 10 ? '0' : '') + n; };
+  function stamp(t) { var d = new Date(t); return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); }
+  function at(s) {
+    var m = /^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})[ T](\d{1,2}):(\d{2})/.exec(s.trim());
+    if (!m) return 0;
+    var d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
+    return d.getMonth() === m[2] - 1 && d.getDate() === +m[3] && +m[4] < 24 && +m[5] < 60 ? d.getTime() : 0;
+  }
+  /** 合図を抜いた文と、頼まれた予告・取消・呼び名に分ける */
+  function readReply(raw) {
+    var adds = [], drops = [], name = '';
+    var x = String(raw || '').replace(/\[\[\s*(予告|取消|呼称)\s*([^\]]*)\]\]/g, function (_all, what, rest) {
+      if (what === '取消') { if (goodId(rest.trim())) drops.push(rest.trim()); return ''; }
+      if (what === '呼称') { name = rest.replace(/[\s\[|｜]+/g, ' ').trim().slice(0, MAX_NAME); return ''; }
+      var i = rest.search(/[|｜]/), t = i > 0 ? at(rest.slice(0, i)) : 0, say = i > 0 ? rest.slice(i + 1).trim().slice(0, 200) : '';
+      if (t && say) adds.push({ at: t, x: say });
+      return '';
+    });
+    return { text: tidy(x), adds: adds, drops: drops, name: name };
+  }
+  function tidy(x) { return x.replace(/^\s*A\.?D\.?A\.?\s*[:：]\s*/i, '').replace(/\*\*/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(); }
+  /** 書きかけの返事のうち、もう見せてよい所まで。閉じていない合図は見せない */
+  function visible(raw) {
+    var x = readReply(raw).text, i = x.indexOf('[[');
+    if (i >= 0) x = x.slice(0, i);
+    return x.replace(/\[$/, '').replace(/\s+$/, '');
+  }
+
+  // ───────── 読み上げ ─────────
+  function speakable(x) { return x.replace(/https?:\/\/\S+/g, '').replace(/[#*_`>|~\[\]]/g, '').replace(/A\.D\.A\.?/g, 'エイダ').replace(/\s*\n+\s*/g, '。').replace(/。{2,}/g, '。').replace(/([、！？!?])。/g, '$1').trim(); }
+  /** from より後ろで、言い終えた文の終わり。なければ from。短すぎる切れはしは次の文とまとめる */
+  function sentenceEnd(x, from, done) {
+    if (done) return x.length;
+    var best = from, re = /[。！？!?\n]/g, m;
+    re.lastIndex = from;
+    while ((m = re.exec(x))) if (m.index + 1 - from >= 6) best = m.index + 1;
+    return best;
+  }
+
+  return {
+    newId: newId, empty: empty, clean: clean, cleanMsg: cleanMsg, cleanSmall: cleanSmall, addMsgs: addMsgs, mergeSmall: mergeSmall, small: small, wipe: wipe, sweep: sweep,
+    fromOld: fromOld, pieces: pieces, recall: recall, search: search, stamp: stamp, readReply: readReply, visible: visible, speakable: speakable, sentenceEnd: sentenceEnd,
+    MAX_TEXT: MAX_TEXT, MAX_MEMO: MAX_MEMO, MAX_NAME: MAX_NAME
+  };
+})();
+if (typeof module !== 'undefined') module.exports = Core;

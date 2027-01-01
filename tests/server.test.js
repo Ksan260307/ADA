@@ -1,0 +1,74 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const Core = require('../web/core.js');
+const Sync = require('../web/sync.js');
+const { Store } = require('../server/store.js');
+const { serve, closeAll, sleep, msg, ASK } = require('./lib.js');
+const T = Date.now() - 1e6;
+test.afterEach(closeAll);
+const lines = r => r.text.trim().split('\n').map(l => JSON.parse(l));
+const raw = (port, host, options) => new Promise((ok, no) => { const q = http.request({ port, host, ...options }, r => { let b = ''; r.on('data', d => { b += d; }).on('end', () => ok({ status: r.statusCode, body: b })); }); q.on('error', no); q.end(options.body); });
+
+test('画面は出し、よその番地・よそのページ・リポジトリのほかのファイルは断る', async () => {
+  const s = await serve();
+  const page = await s.call('GET', '/');
+  assert.match(page.text, /<title>A\.D\.A<\/title>/); assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+  for (const m of page.text.matchAll(/(?:src|href)="([\w.]+)"/g)) assert.equal((await s.call('GET', '/' + m[1])).status, 200, m[1]);
+  assert.equal((await raw(s.port, '127.0.0.1', { path: '/', headers: { Host: 'evil.example' } })).status, 403);
+  assert.equal((await s.call('POST', '/api/sync', {}, { Origin: 'http://evil.example' })).status, 403);
+  for (const p of ['/../server/app.js', '/%2e%2e/data/settings.json', '/settings.json', '/api/hello', '/pair']) assert.equal((await s.call('GET', p)).status, 404, p);
+});
+test('取り次ぎ：届いた続きだけが順に届く。失敗は種類つき。やめると Claude も止まる', async () => {
+  const s = await serve({ replies: [['状況、', '良好です', '。'], { fail: 'limit' }, { hang: true }] });
+  assert.deepEqual(lines(await s.call('POST', '/api/think', ASK)), [{ t: '状況、' }, { t: '良好です' }, { t: '。' }, { end: '状況、良好です。' }]);
+  assert.equal(s.claude.asked[0].model, 'sonnet'); assert.match(s.claude.asked[0].prompt, /\[現在の状況\]\n\n状況は$/);
+  assert.equal(lines(await s.call('POST', '/api/think', ASK))[0].error.code, 'limit');
+  const cut = new AbortController(), p = fetch(s.base + '/api/think', { method: 'POST', signal: cut.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ASK) }).then(r => r.text()).catch(() => 'cut');
+  while (s.claude.asked.length < 3) await sleep(10);
+  cut.abort(); assert.equal(await p, 'cut');
+  for (let i = 0; i < 100 && !s.claude.cancelled; i++) await sleep(10);
+  assert.equal(s.claude.cancelled, 1);
+  for (const bad of [{}, { ...ASK, messages: [] }, { ...ASK, messages: [{ role: 'system', content: 'x' }] }, { ...ASK, now: 'あ'.repeat(400001) }]) assert.ok(lines(await s.call('POST', '/api/think', bad))[0].error);
+  assert.equal(s.claude.asked.length, 3);
+});
+test('同期：2 台の記録が 1 つになり、消去が広がり、消した会話は戻らない', async () => {
+  const s = await serve(), box = () => ({ s: Core.empty(), m: Sync.empty() }), a = box(), b = box();
+  const add = (d, m) => { Core.addMsgs(d.s, [m]); d.m.un.push(m.id); };
+  const go = async d => { for (let more = true, i = 0; more; i++) { assert.ok(i < 4, '終わらない'); const ask = Sync.ask(d.s, d.m), r = await s.call('POST', '/api/sync', ask); assert.equal(r.status, 200); more = Sync.take(d.s, d.m, ask, r.body).more; } };
+  const ids = d => d.s.msgs.map(m => m.id);
+  add(a, msg('a1', 'u', 'A から', T)); add(b, msg('b1', 'u', 'B から', T + 1));
+  await go(a); await go(b); await go(a);
+  assert.deepEqual(ids(a), ['a1', 'b1']); assert.deepEqual(ids(b), ['a1', 'b1']); assert.deepEqual(a.m.un, []);
+  const quiet = Sync.ask(a.s, a.m); assert.deepEqual((await s.call('POST', '/api/sync', quiet)).body.msgs, [], '変わりがなければ送らない');
+  add(b, msg('b2', 'u', '消す前', T + 2)); Core.wipe(a.s, T + 10); a.m.un = []; add(a, msg('a2', 'u', '消した後', T + 20));
+  await go(a); await go(b); await go(a);
+  assert.deepEqual(ids(a), ['a2']); assert.deepEqual(ids(b), ['a2']);
+  for (const f of fs.readdirSync(s.data)) assert.ok(!/A から|消す前/.test(fs.readFileSync(path.join(s.data, f), 'utf8')), f + ' に消した会話が残っている');
+});
+test('保存：開き直しても残る。書きかけの行や壊れた控えがあっても、読める分は失わない', async t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ada-store-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const a = new Store(dir); a.sync({ msgs: [msg('a', 'u', '一', T), msg('b', 'a', '二', T + 1), { id: '<x>', r: 'u', x: 'だめ', t: T }, null], memo: { x: '・犬', t: T, upto: T } });
+  fs.appendFileSync(path.join(dir, 'log.ndjson'), '{"id":"c","r":"u","x":"書きか');
+  const b = new Store(dir); assert.deepEqual(b.log.map(m => m.id), ['a', 'b']); assert.equal(b.state.memo.x, '・犬'); assert.equal(b.epoch, a.epoch);
+  b.sync({ epoch: b.epoch, seen: 2, msgs: [msg('d', 'u', '三', T + 2)] });
+  assert.deepEqual(new Store(dir).log.map(m => m.id), ['a', 'b', 'd']);
+  new Store(dir).sync({ name: { x: 'ランナー', t: T } });
+  fs.writeFileSync(path.join(dir, 'state.json'), '{"ep'); assert.equal(new Store(dir).state.memo.x, '・犬');
+});
+test('スマホの窓口：入れるまで開かず、開いても案内と暗号の口だけ', async () => {
+  const s = await serve({ addresses: async () => ['127.0.0.2', '127.0.0.3'] }), at = { path: '/pair' };
+  await assert.rejects(raw(s.port, '127.0.0.2', at));
+  const v = (await s.call('POST', '/api/phone', { on: true })).body;
+  assert.equal(v.at, `127.0.0.2:${s.port},127.0.0.3:${s.port}`); assert.match(v.key, /^[\w-]{22}$/); assert.ok(v.qr.size > 20);
+  const get = (p, o = {}) => raw(s.port, '127.0.0.2', { path: p, ...o });
+  assert.equal((await get('/pair')).status, 200); assert.ok(!(await get('/pair')).body.includes(v.key));
+  for (const p of ['/', '/index.html', '/api/phone', '/api/start', '/api/claude']) assert.equal((await get(p)).status, 404, p);
+  for (const p of ['/api/sync', '/api/think', '/api/phone']) assert.equal((await get(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 404, p);
+  assert.equal((await get('/api/app', { method: 'POST', headers: { 'Content-Type': 'text/plain', 'X-Ada-Turn': 'a'.repeat(32) }, body: 'AAAA' })).status, 401);
+  assert.notEqual((await s.call('POST', '/api/phone', { renew: true })).body.key, v.key);
+  await s.call('POST', '/api/phone', { on: false }); await assert.rejects(raw(s.port, '127.0.0.2', at));
+});

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000d11">
+<title>A.D.A</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="grid" aria-hidden="true"></div>
+
+<div id="app">
+  <header>
+    <svg class="mark" id="mark" viewBox="0 0 150 42" role="img" aria-label="A.D.A"><path d="M3 39 20 4l17 35M50 37v2M63 4h14l12 11v13L77 39H63V15M102 37v2M113 39l17-35 17 35"/></svg>
+    <div class="tools">
+      <button class="ib" id="bVoice" aria-label="読み上げ"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="w" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="x" d="M17 9l5 6M22 9l-5 6"/></svg></button>
+      <button class="ib" id="bFind" aria-label="過去ログを検索"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 6 6"/></svg></button>
+      <button class="ib" id="bSet" aria-label="設定"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button>
+    </div>
+    <div class="hud" id="hud" aria-label="端末の状態"><span id="hLink">LINK ---</span><span id="hPower"></span><button id="hTasks" hidden></button><span id="hClock"></span></div>
+  </header>
+
+  <div class="stage">
+    <div id="core" aria-hidden="true">
+      <svg viewBox="-120 -120 240 240">
+        <g class="r1"><circle r="112" stroke-width="1" stroke-dasharray="2 7"/><circle r="104" stroke-width=".6"/></g>
+        <g class="r2"><circle r="90" stroke-width="3" stroke-dasharray="70 18 12 18 40 30"/></g>
+        <g class="r3"><path d="M60.6 35 0 70-60.6 35v-70L0-70 60.6-35Z" stroke-width="1.2"/><path d="M0-70V-84M0 70v14M60.6 35l12 7M-60.6 35l-12 7M60.6-35l12-7M-60.6-35l-12-7" stroke-width="1.2"/></g>
+        <circle class="pulse" r="42" stroke-width="1.5"/>
+        <circle r="40" stroke-width="1.5"/>
+        <g id="eye"><circle class="eye" r="12"/></g>
+      </svg>
+    </div>
+    <main id="log"><div class="inner"><button id="more" hidden>さらに前の記録を表示</button><div id="lines"></div></div></main>
+    <div id="hear" hidden><p class="hs">受信中</p><p id="heard" aria-live="polite"></p><p class="hn">話し終えると送信します。画面に触れると中止します。</p></div>
+  </div>
+
+  <footer>
+    <form id="f" autocomplete="off">
+      <textarea id="in" rows="1" placeholder="メッセージを入力" enterkeyhint="send" aria-label="メッセージ"></textarea>
+      <button id="go" type="submit" aria-label="話す"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="mic"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></g><path class="send" d="M5 12h13M12.5 6l6 6-6 6"/><rect class="halt" x="7" y="7" width="10" height="10"/></svg></button>
+    </form>
+  </footer>
+</div>
+
+<aside id="drawer" aria-label="設定" inert>
+  <div class="dh"><h2>設定</h2><button class="ib" data-close aria-label="閉じる"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+
+  <section id="sLink">
+    <h3>応答モジュール</h3>
+    <p class="st" id="linkState"></p>
+    <div class="phone-only">
+      <p class="nt">家では、PC で動いている A.D.A につなぐと、PC の Claude がそのまま応答します。PC で A.D.A を開き、設定の「スマホとつなぐ」に出る QR コードを、スマホのカメラで読み取ってください。</p>
+      <button class="btn danger" id="bUnpair" hidden>PC とのつなぎを外す</button>
+      <label class="lab" for="apiKey">外でも使う（Claude の API キー。使った分の料金がかかります）</label>
+      <input class="tx" id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
+      <button class="btn" id="bKey">API キーを確かめて保存</button>
+      <button class="btn danger" id="bKeyDel" hidden>保存した API キーを消す</button>
+      <p class="nt">キーは、このスマホの中に暗号にして保存します。PC につながるときは PC を使い、つながらないときだけ API を使います。</p>
+    </div>
+    <div class="pc-only">
+      <button class="btn" id="bLogin" hidden>ログインの窓を開く</button>
+      <span class="lab">スマホとつなぐ</span>
+      <div class="seg" id="phoneSeg"><button data-v="1">入</button><button data-v="0">切</button></div>
+      <div id="phoneBox" hidden>
+        <svg id="qr" role="img" aria-label="スマホで読み取る QR コード"></svg>
+        <p class="nt">スマホに A.D.A を入れてから、同じ Wi-Fi のスマホのカメラで読み取ります。</p>
+        <a class="btn" id="pairHere" hidden>このスマホのアプリとつなぐ</a>
+        <button class="btn" id="bRenew">QR コードを作り直す（つないだスマホは全部切れます）</button>
+      </div>
+      <p class="nt err" id="phoneErr" hidden></p>
+    </div>
+    <span class="lab">頭脳（モデル）</span>
+    <div class="seg" data-k="model"><button data-v="opus">Opus</button><button data-v="sonnet">Sonnet</button><button data-v="haiku">Haiku</button></div>
+  </section>
+
+  <section><h3>呼称</h3><label class="nt" for="cs">A.D.A があなたを呼ぶ名前</label><input class="tx" id="cs" maxlength="24"></section>
+
+  <section>
+    <h3>声</h3>
+    <span class="lab">読み上げ</span><div class="seg" data-k="voice"><button data-v="1">オン</button><button data-v="0">オフ</button></div>
+    <label class="lab" for="vSel">声の種類</label><select class="tx" id="vSel"></select>
+    <label class="rng" for="vRate">話す速さ<span id="vRateV"></span></label><input type="range" id="vRate" min="0.7" max="1.6" step="0.05">
+    <label class="rng" for="vPitch">声の高さ<span id="vPitchV"></span></label><input type="range" id="vPitch" min="0.5" max="1.5" step="0.05">
+    <button class="btn" id="vTest">試聴する</button>
+    <span class="lab">連続交信（声で話しかけたとき、返答のあとに続けて聞き取る）</span><div class="seg" data-k="loop"><button data-v="1">オン</button><button data-v="0">オフ</button></div>
+  </section>
+
+  <section>
+    <h3>A.D.A からの通信</h3>
+    <div class="phone-only">
+      <span class="lab">定期通信（決めた時刻に通知で届く。3 つまで）</span>
+      <div id="times"></div>
+      <button class="btn" id="bTime">時刻を足す</button>
+      <p class="nt err" id="notifyOff" hidden>通知が許可されていないため、定期通信と予告は届きません。</p>
+      <button class="btn" id="bNotify" hidden>通知を許可する</button>
+    </div>
+    <span class="lab">会話が途切れたとき話しかける（画面を開いているあいだ）</span>
+    <div class="seg" data-k="idle"><button data-v="0">なし</button><button data-v="5">5分</button><button data-v="15">15分</button><button data-v="30">30分</button></div>
+  </section>
+
+  <section id="sTasks"><h3>予告</h3><div id="tasks"></div></section>
+
+  <section>
+    <h3>演出</h3>
+    <span class="lab">文字送りの速さ</span><div class="seg" data-k="speed"><button data-v="1">ゆっくり</button><button data-v="2">標準</button><button data-v="3">速い</button></div>
+    <span class="lab">グリッチ</span><div class="seg" data-k="fx"><button data-v="0">なし</button><button data-v="1">弱</button><button data-v="2">標準</button></div>
+    <span class="lab">効果音</span><div class="seg" data-k="sfx"><button data-v="1">オン</button><button data-v="0">オフ</button></div>
+    <span class="lab">通信音（読み上げの前後の電子音）</span><div class="seg" data-k="comm"><button data-v="1">オン</button><button data-v="0">オフ</button></div>
+  </section>
+
+  <section>
+    <h3>記憶</h3>
+    <label class="nt" for="memo">A.D.A が次回に引き継ぐ内容。直接書き換えられます。</label>
+    <textarea class="tx" id="memo" placeholder="まだ記憶はありません"></textarea>
+    <p class="st" id="memInfo"></p>
+    <button class="btn" id="bMemo">今すぐ記憶を整理</button>
+    <button class="btn danger" id="bWipe">会話ログと記憶を消去</button>
+    <button class="btn danger" id="bWipe2" hidden>本当に消去する（つないだ PC とスマホからも消えます）</button>
+  </section>
+  <p class="st" id="about"></p>
+</aside>
+
+<aside id="finder" aria-label="過去ログの検索" inert>
+  <div class="dh"><h2>過去ログ</h2><button class="ib" data-close aria-label="閉じる"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <input class="tx" id="q" type="search" placeholder="言葉で探す" aria-label="探す言葉" autocomplete="off">
+  <div id="found"></div>
+</aside>
+
+<div id="boot">
+  <svg class="em" viewBox="-120 -120 240 240" aria-hidden="true">
+    <g class="r1"><circle r="110" stroke-width="2" stroke-dasharray="3 8"/></g>
+    <g class="r2"><circle r="88" stroke-width="5" stroke-dasharray="80 22 14 22"/></g>
+    <path d="M60.6 35 0 70-60.6 35v-70L0-70 60.6-35Z" stroke-width="2.5"/><circle r="36" stroke-width="2"/><circle class="eye" r="13"/>
+  </svg>
+  <svg class="mark big" viewBox="0 0 150 42" role="img" aria-label="A.D.A"><path d="M3 39 20 4l17 35M50 37v2M63 4h14l12 11v13L77 39H63V15M102 37v2M113 39l17-35 17 35"/></svg>
+  <button id="start" hidden>起動</button>
+  <div id="bootlog"></div>
+</div>
+<div id="flash" aria-hidden="true"></div><div class="scan" aria-hidden="true"></div>
+
+<script src="core.js"></script>
+<script src="mind.js"></script>
+<script src="sync.js"></script>
+<script src="link.js"></script>
+<script src="voice.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
