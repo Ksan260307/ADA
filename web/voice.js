@@ -2,7 +2,7 @@
 var Voice = (function () {
   'use strict';
   var P = { voice: true, sfx: true, comm: true, rate: 1, pitch: .8, lilt: .85, tone: 'ada' };     // 画面側の設定をそのまま見る
-  var N = window.Native || null, ac = null, hooks = { state: function () {} };
+  var N = window.Native || null, ac = null, hooks = { state: function () {}, cut: function () {}, still: function () { return false; } };
 
   // ───────── 電子音 ─────────
   function ctx() {
@@ -39,12 +39,13 @@ var Voice = (function () {
     glitch: function () { hiss(.14, .05, 2200 + Math.random() * 1500); },
     boot: function () { tone(48, 1.6, 'sawtooth', .035, 0, 96); tone(96, 1.2, 'sine', .03, .3, 192); }
   };
-  function sfx(name) { if (P.sfx) SOUNDS[name](); }
-  function commOpen() { if (P.comm) { hiss(.07, .035, 3200); tone(1900, .045, 'square', .02, .05); tone(2500, .05, 'square', .018, .1); } }
-  function commClose() { if (P.comm) { tone(2300, .04, 'square', .016); tone(1500, .07, 'square', .016, .045); hiss(.09, .03, 2600); } }
+  var BUSY = { tick: 1, recv: 1, glitch: 1 };                         // 声で話しているあいだは鳴らさない音
+  function sfx(name) { if (P.sfx && !(BUSY[name] && hooks.still()) && !(name === 'tick' && speaking)) SOUNDS[name](); }
+  function commOpen() { if (P.comm && !hooks.still()) { hiss(.07, .035, 3200); tone(1900, .045, 'square', .02, .05); tone(2500, .05, 'square', .018, .1); } }
+  function commClose() { if (P.comm && !hooks.still()) { tone(2300, .04, 'square', .016); tone(1500, .07, 'square', .016, .045); hiss(.09, .03, 2600); } }
 
   // ───────── 読み上げ。文ごとに順番待ちに入れる ─────────
-  var left = 0, turn = 0, speaking = false;
+  var left = 0, turn = 0, speaking = false, count = 0;                // count は、止めてから今までに頼まれた数
   function state(on) { if (speaking !== on) { speaking = on; if (!on) commClose(); hooks.state(on); } }
   function done(t) { if (t === turn && --left <= 0) { left = 0; state(false); } }
   function webVoices() { var s = window.speechSynthesis, all = s ? s.getVoices() : []; return all.filter(function (v) { return /^ja/i.test(v.lang); }); }
@@ -52,7 +53,7 @@ var Voice = (function () {
     x = Core.speakable(x);
     if ((!P.voice && !force) || !x) return;
     if (!left) commOpen();
-    left++;
+    left++; count++;
     var t = turn;
     if (P.tone === 'ada' && load()) {
       state(true); own.todo.push({ t: t, x: x });
@@ -117,7 +118,8 @@ var Voice = (function () {
   }
 
   function hush() {
-    turn++; left = 0;
+    if (left) hooks.cut(count - left);
+    turn++; left = count = 0;
     own.todo = []; own.first = null; own.on.splice(0).forEach(function (s) { s.onended = null; s.then = null; try { s.stop(); } catch (e) { /* もう止まっている */ } }); own.at = 0;
     if (own.w) own.w.postMessage({ hush: turn });
     if (N) N.hush(); else if (window.speechSynthesis) window.speechSynthesis.cancel();
@@ -165,7 +167,7 @@ var Voice = (function () {
 
   return {
     use: function (prefs) { P = prefs; }, on: function (ev, fn) { hooks[ev] = fn; }, sfx: sfx, wake: function () { ctx(); if (P.voice && P.tone === 'ada') load(); },
-    say: say, hush: hush, voices: voices, speaking: function () { return speaking || left > 0; },
+    say: say, hush: hush, voices: voices, queued: function () { return count; }, speaking: function () { return speaking || left > 0; },
     listen: listen, unlisten: unlisten, listening: function () { return !!ear; }
   };
 })();

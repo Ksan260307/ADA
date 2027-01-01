@@ -70,6 +70,9 @@ body.listening #log{opacity:.07}
 .msg.u .h{justify-content:flex-end}
 .acts{display:flex;gap:18px;margin-top:6px}
 .acts button{height:36px;font-size:14px;color:var(--c)}
+.acts .red{color:#ff6b6b}
+.b .un{opacity:.45}
+.msg.fix{opacity:.6}.msg.fix::after{content:'言い直し中。送ると、この発言からあとを置きかえます。入力を空にするとやめます。';display:block;margin-top:6px;font-size:12px;color:var(--c)}
 .note{align-self:center;max-width:100%;font-size:14px;color:var(--mid);text-align:center}
 .note.e{color:var(--err)}
 .note button{display:block;margin:8px auto 0;padding:0 18px;height:44px;color:var(--c);border:1px solid var(--c)}

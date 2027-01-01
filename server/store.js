@@ -30,11 +30,13 @@ class Store {
     for (const line of raw.split('\n')) {                            // 書きかけで終わった行は読みとばす
       let m = null;
       try { m = Core.cleanMsg(JSON.parse(line)); } catch { continue; }
-      if (m && m.t > this.state.wiped && !this.ids.has(m.id)) { this.ids.add(m.id); this.log.push(m); }
+      if (m && m.t > this.state.wiped && !this.ids.has(m.id) && !this.lost(m.id)) { this.ids.add(m.id); this.log.push(m); }
     }
     if (raw && !raw.endsWith('\n')) fs.appendFileSync(this.logFile, '\n');
     if (!fs.existsSync(this.smallFile)) this.keepSmall();
   }
+  /** 1 つずつ消された会話か */
+  lost(id) { return this.state.gone.some(k => k.id === id); }
   keepSmall() {
     if (fs.existsSync(this.smallFile)) fs.copyFileSync(this.smallFile, this.smallFile + '.bak');
     writeFile(this.smallFile, JSON.stringify({ epoch: this.epoch, ...Core.small(this.state) }));
@@ -45,14 +47,14 @@ class Store {
   sync(ask) {
     const wiped = this.state.wiped;
     if (Core.mergeSmall(this.state, ask)) {
-      if (this.state.wiped > wiped) this.erase();
+      if (this.state.wiped > wiped || this.state.gone.some(k => this.ids.has(k.id))) this.erase();
       Core.sweep(this.state, Date.now());
       this.keepSmall();
     }
     const sent = new Set(), fresh = [];
     for (const raw of Array.isArray(ask.msgs) ? ask.msgs : []) {
       const m = Core.cleanMsg(raw);
-      if (!m || m.t <= this.state.wiped) continue;
+      if (!m || m.t <= this.state.wiped || this.lost(m.id)) continue;
       sent.add(m.id);
       if (!this.ids.has(m.id)) { this.ids.add(m.id); fresh.push(m); }
     }
@@ -65,7 +67,7 @@ class Store {
   }
   /** 消去。控えも残さない */
   erase() {
-    this.log = this.log.filter(m => m.t > this.state.wiped);
+    this.log = this.log.filter(m => m.t > this.state.wiped && !this.lost(m.id));
     this.ids = new Set(this.log.map(m => m.id));
     this.epoch = randomBytes(8).toString('hex');
     writeFile(this.logFile, this.log.map(m => JSON.stringify(m) + '\n').join(''));

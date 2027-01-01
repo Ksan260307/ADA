@@ -7,6 +7,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -55,6 +58,8 @@ public class MainActivity extends Activity implements Speech.Out {
   private WebView web;
   private Speech speech;
   private boolean ready;
+  private final AudioFocusRequest quiet = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+      .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build();
   private final List<String[]> queue = new ArrayList<String[]>();
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final ExecutorService line = Executors.newCachedThreadPool();
@@ -196,9 +201,11 @@ public class MainActivity extends Activity implements Speech.Out {
     @JavascriptInterface public void listen() { ui.post(new Runnable() { public void run() { speech.listen(); } }); }
     @JavascriptInterface public void unlisten() { ui.post(new Runnable() { public void run() { speech.drop(); } }); }
 
-    /** 声で話しているあいだ、画面を消さない */
+    /** 声で話しているあいだ、画面を消さず、ほかのアプリの音楽を小さくしてもらう */
     @JavascriptInterface public void awake(final boolean on) { ui.post(new Runnable() { public void run() {
       if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+      AudioManager a = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+      if (on) a.requestAudioFocus(quiet); else a.abandonAudioFocusRequest(quiet);
     } }); }
 
     // 予告と定期通信

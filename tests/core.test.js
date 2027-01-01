@@ -66,3 +66,26 @@ test('頼む文：オペレーターから始まって交互に並び、最後�
   const b = Mind.brief(s); assert.match(b.now, /\{\{NOW\}\}/); assert.match(b.now, /\{\{DEVICE\}\}/); assert.equal(b.messages.length, 1);
   assert.equal(Mind.readMemo('整理しました。\n・犬\n\n ・猫 \n以上'), '・犬\n・猫'); assert.equal(Mind.readMemo('できません'), '');
 });
+
+test('1 つずつ消した会話は、どちらの側からも消え、戻ってこない。合わせる順が違っても同じになる', () => {
+  const C = require('../web/core.js'), A = require('node:assert/strict'), m = (id, t) => ({ id, r: 'u', x: '文' + id, t });
+  const a = C.empty(), b = C.empty(); C.addMsgs(a, [m('p', 10), m('q', 20), m('r', 30)]); C.addMsgs(b, a.msgs);
+  C.drop(a, [{ id: 'q', t: 100 }]); C.drop(b, [{ id: 'r', t: 90 }]);
+  const x = C.clean(a), y = C.clean(b); C.mergeSmall(x, C.small(b)); C.mergeSmall(y, C.small(a));
+  A.deepEqual(C.small(x), C.small(y)); A.deepEqual(x.msgs.map(k => k.id), ['p']); A.deepEqual(y.msgs.map(k => k.id), ['p']);
+  A.equal(C.addMsgs(x, [m('q', 20)]).length, 0); C.wipe(x, 200); A.deepEqual(x.gone, []);
+});
+test('さえぎられた返事は、伝わった所までを渡す。消した発言は、記憶の整理に伝える', () => {
+  const C = require('../web/core.js'), M = require('../web/mind.js'), A = require('node:assert/strict'), s = C.empty();
+  C.addMsgs(s, [{ id: 'a', r: 'u', x: '説明して', t: 1 }, { id: 'b', r: 'a', x: '一つめ。二つめ。', t: 2, h: 4 }, { id: 'c', r: 'u', x: '次は？', t: 3 }, { id: 'd', r: 'a', x: '短い', t: 4, h: 9 }]);
+  A.equal(s.msgs[1].h, 4); A.equal(s.msgs[3].h, undefined);
+  const text = JSON.stringify(M.reply(s, { now: 5, device: {} }).messages); A.match(text, /一つめ。…（ここで中断/); A.doesNotMatch(text, /二つめ/);
+  A.match(M.memo(s, [], [s.msgs[0]]).messages[0].content, /取り消された発言\][\s\S]*説明して/); A.doesNotMatch(M.memo(s, s.msgs).messages[0].content, /取り消された発言/);
+});
+test('PC の保存でも、消した会話はファイルから消え、古い側から届いても入らない', () => {
+  const { Store } = require('../server/store.js'), fs = require('node:fs'), path = require('node:path'), A = require('node:assert/strict'), dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ada-gone-')), now = Date.now();
+  const s = new Store(dir), msgs = ['p', 'q'].map((id, i) => ({ id, r: 'u', x: '秘密' + id, t: now + i })), one = s.sync({ msgs });
+  const two = s.sync({ epoch: one.epoch, seen: one.seen, gone: [{ id: 'q', t: now + 9 }] }); A.equal(two.again, true); A.deepEqual(two.msgs.map(m => m.id), ['p']);
+  A.doesNotMatch(fs.readFileSync(path.join(dir, 'log.ndjson'), 'utf8'), /秘密q/); s.sync({ msgs }); A.deepEqual(new Store(dir).log.map(m => m.id), ['p']);
+  fs.rmSync(dir, { recursive: true });
+});

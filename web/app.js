@@ -7,6 +7,7 @@ var App = (function () {
   var saved = Link.load() || {}, S = Core.clean(saved.state), mark = Sync.clean(saved.mark), cfg = Link.config();
   var P = { voice: true, sfx: true, comm: true, rate: 1, pitch: .8, lilt: .85, tone: 'ada', speed: 2, fx: 2, idle: 15, model: 'opus', loop: true, times: [] };
   var booted = false, busy = false, typing = false, skip = false, dirty = false, shown = PAGE, byVoice = false, via = '', down = '', claude = null;
+  var here = true, fixing = '', talk = null, seen = 0, lost = [];      // 最後に話したのはこの端末か、言い直している発言、声で伝えている返事、画面に出た文字数、記憶からも消す発言
 
   (function () {
     var p = saved.prefs;
@@ -39,10 +40,20 @@ var App = (function () {
       var got = Sync.take(S, mark, ask, r);
       if (down) { down = ''; hud(); }
       if (Link.phone && r.at) Link.tell('places', r.at);
+      if (booted) elsewhere(got.added);
       if (got.added.length || got.changed || got.erased) { save(); refresh(got.added.length || got.erased); } else if (ask.msgs.length) save();
       if (got.more) later = true;
     }, function (e) { if (e.code !== 'none') { down = e.code; hud(); } }).then(function () { syncing = null; if (later && !down) return sync(); }));
   }
+  /** つながった先で、いま会話が進んだ。沈黙はそこから数え直し、こちらからは話しかけない */
+  function elsewhere(added) {
+    var now = added.filter(function (m) { return !m.c && Date.now() - m.t < 90000; });
+    if (!now.length) return;
+    if (now.some(function (m) { return m.r === 'u'; })) { here = false; silent = 0; } else silent++;
+    poke();
+  }
+  document.addEventListener('pointerdown', function () { here = true; }, true);
+  document.addEventListener('keydown', function () { here = true; }, true);
   function refresh(log) {
     if (log) { if (typing) dirty = true; else render(); }
     fillSettings(); hud();
@@ -60,7 +71,8 @@ var App = (function () {
   var tall = 0;
   if (window.ResizeObserver) new ResizeObserver(function () { var h = logEl.clientHeight, gap = logEl.scrollHeight - logEl.scrollTop - h; if (h < tall && gap - (tall - h) < 140) bottom(); tall = h; }).observe(logEl);
   function bubble(m) {
-    var d = el('div', 'msg ' + m.r), h = el('div', 'h'), b = el('div', 'b', m.x);
+    var d = el('div', 'msg ' + m.r + (m.id === fixing ? ' fix' : '')), h = el('div', 'h'), b = el('div', 'b', m.h ? m.x.slice(0, m.h) : m.x);
+    if (m.h) b.appendChild(el('span', 'un', m.x.slice(m.h)));
     h.appendChild(el('b', '', m.r === 'a' ? 'A.D.A' : S.name.x)); h.appendChild(el('span', '', hm(m.t)));
     if (m.c) h.appendChild(el('i', '', '定期通信'));
     d.appendChild(h); d.appendChild(b);
@@ -72,8 +84,32 @@ var App = (function () {
     if (old) { old.remove(); return; }
     var a = el('div', 'acts'), c = el('button', '', 'コピー'), v = el('button', '', '読み上げ');
     c.onclick = function (e) { e.stopPropagation(); Link.copy(m.x); c.textContent = 'コピーしました'; };
-    v.onclick = function (e) { e.stopPropagation(); Voice.wake(); Voice.hush(); Voice.say(m.x, true); };
-    a.appendChild(c); if (m.r === 'a') a.appendChild(v); d.appendChild(a);
+    v.onclick = function (e) { e.stopPropagation(); Voice.wake(); Voice.hush(); talk = null; Voice.say(m.x, true); };
+    a.appendChild(c); if (m.r === 'a') a.appendChild(v);
+    if (m.r === 'u' && S.msgs.filter(function (x) { return x.r === 'u'; }).pop().id === m.id) {
+      var r = el('button', '', '言い直す'); a.appendChild(r);
+      r.onclick = function (e) { e.stopPropagation(); if (busy) return; a.remove(); fixing = m.id; d.classList.add('fix'); $('in').value = m.x; grow(); $('in').focus(); };
+    }
+    var x = el('button', '', '削除'), sure = false; a.appendChild(x);
+    x.onclick = function (e) { e.stopPropagation(); if (busy) return; if (!sure) { sure = true; x.textContent = '本当に削除'; x.classList.add('red'); return; } forget(S.msgs.filter(function (q) { return q.id === m.id; })); tidy(10); };
+    d.appendChild(a);
+  }
+  function unfix() { if (!fixing) return; fixing = ''; var d = lines.querySelector('.fix'); if (d) d.classList.remove('fix'); }
+  /** 発言を消す。つながった先からも、記憶メモからも消えるようにする */
+  function forget(list) {
+    var now = Date.now(), ids = list.map(function (m) { return m.id; });
+    Core.drop(S, ids.map(function (id) { return { id: id, t: now }; }));
+    mark.un = mark.un.filter(function (id) { return ids.indexOf(id) < 0; });
+    lost = lost.concat(list.filter(function (m) { return m.t <= S.memo.upto; }));
+    render(); changed(); fillMemo();
+  }
+  /** 言い直し。その発言からあとを消し、そこで設定した予告も取り消す */
+  function redo() {
+    var i = S.msgs.map(function (m) { return m.id; }).indexOf(fixing); fixing = '';
+    if (i < 0) return;
+    var t = S.msgs[i].t, off = S.tasks.filter(function (k) { return !k.off && k.t >= t; });
+    off.forEach(function (k) { k.off = 1; });
+    forget(S.msgs.slice(i)); if (off.length) { fillTasks(); note('前の発言で設定した予告を取り消しました。'); }
   }
   function put(m, to) {
     var day = dayOf(m.t), d = bubble(m);
@@ -117,8 +153,13 @@ var App = (function () {
     for (var i = 0; i < 3; i++) wait.appendChild(el('i'));
     lines.appendChild(wait); bottom();
     document.body.classList.add('thinking');
-    skip = halted = false;
-    function speak() { if (!loud || halted) return; var e = Core.sentenceEnd(target, said, over); if (e > said) { Voice.say(target.slice(said, e)); said = e; } }
+    skip = halted = false; seen = 0;
+    var mine = talk = loud && byVoice && P.voice ? { id: m.id, base: Voice.queued(), ends: [], h: 0 } : null;
+    function speak() {
+      if (!loud || halted) return;
+      var e = Core.sentenceEnd(target, said, over);
+      if (e > said) target.slice(said, e).match(/[\s\S]{1,6}[^。！？!?\n]*[。！？!?\n]*/g).forEach(function (p) { var n = Voice.queued(); Voice.say(p); said += p.length; if (mine) { if (Voice.queued() > n) mine.ends.push(said); else if (mine.ends.length) mine.ends[mine.ends.length - 1] = said; } });
+    }
     function begin() {
       if (box) return box;
       document.body.classList.remove('thinking'); wait.remove(); Voice.sfx('recv');
@@ -132,7 +173,10 @@ var App = (function () {
       target = Core.visible(raw);
       if (target) { begin(); speak(); }
     }).then(function (r) { via = r.via; down = ''; return r.text; }, function (e) {
-      if (e.code === 'cancelled' && target) return target;
+      if (e.code === 'cancelled' && target && (seen || (mine && mine.h))) {   // 途中でやめた。見せた所まで、声なら伝えた所に印を付けて残す
+        if (mine && mine.h) { m.h = mine.h; dirty = true; } else target = target.slice(0, seen);
+        return (target = target.replace(/\s+$/, '') + '…');
+      }
       wait.remove(); document.body.classList.remove('thinking'); over = true;
       if (box) { target = ''; skip = true; box.then(function () { render(); }); }
       throw e;
@@ -155,10 +199,10 @@ var App = (function () {
         acc = Math.min(acc + (now - last) / 1000 * CPS[P.speed] * slow, 60); last = now;
         while (acc >= 1 && n < text.length) { n++; acc--; }
         if (n >= text.length) acc = 0;
-        if (skip) n = text.length;
+        if (halted && !end()) n = i; else if (skip) n = text.length;
         if (n !== i) {
           var nb = near();
-          ticks += n - i; i = n;
+          ticks += n - i; seen = i = n;
           b.textContent = text.slice(0, i); b.appendChild(cur);
           if (ticks >= 2 && !skip) { ticks = 0; Voice.sfx('tick'); }
           if (nb) bottom();
@@ -181,12 +225,13 @@ var App = (function () {
   var next = '', halted = false;
   function halt() { halted = skip = true; Link.stop(); Voice.hush(); }
   /** 返事が終わった。次の発言が待っていれば送って true */
-  function free() { var x = next; next = ''; setBusy(false); if (x) send(x); return !!x; }
+  function free() { var x = next; next = ''; setBusy(false); if (!Voice.speaking()) talk = null; if (x) send(x); return !!x; }
   function send(text, spoken) {
     text = text.trim().slice(0, Core.MAX_TEXT);
     if (!text || busy) return;
-    byVoice = !!spoken; silent = 0;
-    Voice.wake(); Voice.hush(); Voice.sfx('send');
+    Voice.wake(); Voice.hush(); byVoice = !!spoken; silent = 0; here = true;
+    if (fixing) redo();
+    Voice.sfx('send');
     var m = add({ id: Core.newId(), r: 'u', x: text, t: Date.now() }), d = put(m);
     bottom(); setBusy(true); save();
     answer(Mind.reply(S, Object.assign(env(), { voice: !!spoken })), true).then(function () { var more = free(); changed(); if (!more) { tidy(10); resumeEar(); } }, function (e) {
@@ -234,16 +279,16 @@ var App = (function () {
 
   // ───────── 記憶 ─────────
   var sorting = false;
-  function tidy(n) { if (Mind.unsorted(S).length >= n) sort(false); }
+  function tidy(n) { if (lost.length || Mind.unsorted(S).length >= n) sort(false); }
   function sort(loud) {
-    var fresh = Mind.unsorted(S);
+    var fresh = Mind.unsorted(S), out = lost;
     if (sorting) return;
-    if (!fresh.length) { if (loud) $('memInfo').textContent = '整理する新しい会話はありません。'; return; }
+    if (!fresh.length && !out.length) { if (loud) $('memInfo').textContent = '整理する新しい会話はありません。'; return; }
     sorting = true; $('bMemo').disabled = true; $('bMemo').textContent = '整理しています…';
-    Link.think(Object.assign(Mind.memo(S, fresh), { model: P.model }), null, true).then(function (r) {
+    Link.think(Object.assign(Mind.memo(S, fresh, out), { model: P.model }), null, true).then(function (r) {
       var x = Mind.readMemo(r.text);
-      if (!x) throw new Error('記憶の整理に失敗しました。');
-      S.memo = { x: x, t: Date.now(), upto: fresh[fresh.length - 1].t };
+      if (!x && !(out.length && /^（?なし）?$/.test(r.text.trim()))) throw new Error('記憶の整理に失敗しました。');
+      S.memo = { x: x, t: Date.now(), upto: fresh.length ? fresh[fresh.length - 1].t : S.memo.upto }; lost = lost.slice(out.length);
       changed(); fillMemo(); if (loud) { $('memInfo').textContent = '記憶の整理が完了しました。'; Voice.sfx('ok'); }
     }).catch(function (e) { if (loud) $('memInfo').textContent = e.message; })
       .then(function () { sorting = false; $('bMemo').disabled = false; $('bMemo').textContent = '今すぐ記憶を整理'; });
@@ -255,9 +300,9 @@ var App = (function () {
   function tick() {
     if (!booted) return;
     bells(); hud();
-    if (busy || !P.idle || silent >= 3 || document.hidden || down || turn || Voice.speaking() || $('in').value || document.querySelector('aside.open')) return;
-    var mins = (Date.now() - acted) / 60000;
-    if (mins >= P.idle * (silent + 1)) { silent++; open(Mind.idle(S, env(), Math.round(mins), silent > 1)); }
+    if (busy || !here || !P.idle || silent >= 3 || document.hidden || down || turn || Voice.speaking() || $('in').value || document.querySelector('aside.open')) return;
+    var mins = function () { return (Date.now() - acted) / 60000; }, least = P.idle * (silent + 1) + (Link.phone && cfg.pc ? 1 : 0);   // PC と同時に話しかけないように、スマホは少し待つ
+    if (mins() >= least) sync().then(function () { if (busy || down || !here || mins() < least) return; silent++; open(Mind.idle(S, env(), Math.round(mins()), silent > 1)); });
   }
 
   // ───────── 声で話す ─────────
@@ -293,7 +338,16 @@ var App = (function () {
   $('hear').onclick = function () { if (turn) turn.stop(); };
   $('hnow').onclick = function (e) { e.stopPropagation(); if (turn) turn.now(); };
   $('hfix').onclick = function (e) { e.stopPropagation(); if (!turn) return; var x = turn.take(); $('in').value = ($('in').value ? $('in').value + '\n' : '') + x; grow(); $('in').focus(); };
-  Voice.on('state', function (on) { document.body.classList.toggle('speaking', on); stay(); if (!on) setTimeout(resumeEar, 250); });
+  Voice.on('still', function () { return byVoice || !!turn; });
+  /** 読み上げが途中で止まった。done は、終わりまで読めた数。読みかけの文までを、伝わった所とする */
+  Voice.on('cut', function (done) {
+    var t = talk, m; talk = null;
+    if (!t) return;
+    t.h = t.ends[done - t.base] || t.ends[t.ends.length - 1] || 0;
+    m = S.msgs.filter(function (x) { return x.id === t.id; })[0];
+    if (m && t.h && t.h < m.x.length) { m.h = t.h; save(); if (typing) dirty = true; else render(); }
+  });
+  Voice.on('state', function (on) { if (!on && !busy) talk = null; document.body.classList.toggle('speaking', on); stay(); if (!on) setTimeout(resumeEar, 250); });
   /** はじめてマイクを使うとき、許可をたずねる画面から戻ってきた */
   Link.on('mic', function (v) { if (v.ok) { cfg = Link.config(); listen(); } else if (!turn) note('マイクが許可されていません。スマホの設定で、A.D.A にマイクを許可してください。', true); });
 
@@ -305,7 +359,7 @@ var App = (function () {
     stay();
   }
   function grow() { var i = $('in'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight + 2, 140) + 'px'; draw(); }
-  $('in').addEventListener('input', function () { poke(); grow(); });
+  $('in').addEventListener('input', function () { poke(); if (!$('in').value) unfix(); grow(); });
   /** スマホのキーボードは、変換の途中だと Enter を改行として送ってくる。送信にそろえる */
   $('in').addEventListener('beforeinput', function (e) { if (Link.phone && /^insert(LineBreak|Paragraph)$/.test(e.inputType)) { e.preventDefault(); go(); } });
   $('in').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); go(); } });
@@ -484,7 +538,7 @@ var App = (function () {
   function resume() {
     if (!booted) return;
     if (Date.now() - acted > 3600000) poke();
-    down = ''; cfg = Link.config(); inbox(); bells(); hud(); sync();
+    here = true; down = ''; cfg = Link.config(); inbox(); bells(); hud(); sync().then(function () { if (!down || cfg.api) hello(); });
   }
   /** 閉じているあいだに届いた定期通信を、会話に入れる */
   function inbox() {
@@ -509,7 +563,14 @@ var App = (function () {
     var d = el('div', '', ''), b = el('b', bad ? 'ng' : '', value);
     d.appendChild(el('span', '', name)); d.appendChild(b); $('bootlog').appendChild(d); Voice.sfx('line');
   }
-  function hello() { if (!S.msgs.length && !S.memo.x) open(Mind.greet(S, env()), true); }
+  /** はじめてか、3 時間ぶりなら、A.D.A から一言。「A.D.A から話す」がオフなら、はじめてだけ */
+  var greeted = 0;
+  function hello() {
+    var last = S.msgs[S.msgs.length - 1], first = !last && !S.memo.x, now = Date.now();
+    if (busy || typing || turn || document.hidden || Voice.speaking() || $('in').value || document.querySelector('aside.open')) return;
+    if (!first && (!P.idle || now - (last ? last.t : S.memo.t) < 3 * 3600000 || now - greeted < 600000)) return;
+    greeted = now; open(Mind.greet(S, env()), first);
+  }
   function boot() {
     var pace = Link.phone && S.msgs.length ? 70 : 230;              // スマホの 2 回目からは手短に
     $('start').hidden = true; Voice.wake(); Voice.sfx('boot');
