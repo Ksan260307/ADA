@@ -50,7 +50,7 @@ var Link = (function () {
           return end;
         });
       })();
-    }, away);
+    }, away).catch(function (e) { throw stopper.signal.aborted ? oops('cancelled', 'やめました。') : e; });
   }
 
   var battery = { level: -1, charging: false };
@@ -76,7 +76,12 @@ var Link = (function () {
       return (phone ? request(function (id) { if (!quiet) thinking = id; N.think(id, JSON.stringify(ask)); }, part) : stream(ask, part, quiet))
         .then(function (v) { return { text: v.end, via: v.via || 'pc' }; });
     },
-    stop: function () { if (phone) { if (thinking) N.stop(thinking); } else if (cut) cut.abort(); },
+    /** いまの返事をやめる。待ち手には、すぐに cancelled を返す */
+    stop: function () {
+      if (!phone) { if (cut) cut.abort(); return; }
+      var w = waiting[thinking];
+      if (w) { N.stop(thinking); w({ error: { code: 'cancelled', message: 'やめました。' } }); }
+    },
     sync: function (body) {
       if (!phone) return call('POST', 'sync', body);
       return request(function (id) { N.sync(id, JSON.stringify(body)); }).then(function (v) { return v.end; });

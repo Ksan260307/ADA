@@ -5,7 +5,7 @@ var App = (function () {
   var PREFS = 'ada-prefs', KEEP = 4000, PAGE = 80, CPS = { 1: 16, 2: 38, 3: 95 };
   var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var saved = Link.load() || {}, S = Core.clean(saved.state), mark = Sync.clean(saved.mark), cfg = Link.config();
-  var P = { voice: true, sfx: true, comm: true, rate: 1, pitch: .8, name: '', speed: 2, fx: 2, idle: 15, model: 'opus', loop: true, times: [] };
+  var P = { voice: true, sfx: true, comm: true, rate: 1, pitch: .8, lilt: .85, tone: 'ada', speed: 2, fx: 2, idle: 15, model: 'opus', loop: true, times: [] };
   var booted = false, busy = false, typing = false, skip = false, dirty = false, shown = PAGE, byVoice = false, via = '', down = '', claude = null;
 
   (function () {
@@ -117,8 +117,8 @@ var App = (function () {
     for (var i = 0; i < 3; i++) wait.appendChild(el('i'));
     lines.appendChild(wait); bottom();
     document.body.classList.add('thinking');
-    skip = false;
-    function speak() { if (!loud) return; var e = Core.sentenceEnd(target, said, over); if (e > said) { Voice.say(target.slice(said, e)); said = e; } }
+    skip = halted = false;
+    function speak() { if (!loud || halted) return; var e = Core.sentenceEnd(target, said, over); if (e > said) { Voice.say(target.slice(said, e)); said = e; } }
     function begin() {
       if (box) return box;
       document.body.classList.remove('thinking'); wait.remove(); Voice.sfx('recv');
@@ -132,7 +132,7 @@ var App = (function () {
       target = Core.visible(raw);
       if (target) { begin(); speak(); }
     }).then(function (r) { via = r.via; down = ''; return r.text; }, function (e) {
-      if (e.code === 'cancelled' || e.name === 'AbortError') { if (target) return target; e.code = 'cancelled'; }
+      if (e.code === 'cancelled' && target) return target;
       wait.remove(); document.body.classList.remove('thinking'); over = true;
       if (box) { target = ''; skip = true; box.then(function () { render(); }); }
       throw e;
@@ -177,6 +177,11 @@ var App = (function () {
     if (WHY[e.code]) down = e.code;
     note(e.message || '通信エラー。再送信してください。', true, WHY[e.code], function () { openDrawer('drawer'); }); hud();
   }
+  /** 返事の途中で送られた、次の発言。いまの返事を止めてから送る */
+  var next = '', halted = false;
+  function halt() { halted = skip = true; Link.stop(); Voice.hush(); }
+  /** 返事が終わった。次の発言が待っていれば送って true */
+  function free() { var x = next; next = ''; setBusy(false); if (x) send(x); return !!x; }
   function send(text, spoken) {
     text = text.trim().slice(0, Core.MAX_TEXT);
     if (!text || busy) return;
@@ -184,7 +189,9 @@ var App = (function () {
     Voice.wake(); Voice.hush(); Voice.sfx('send');
     var m = add({ id: Core.newId(), r: 'u', x: text, t: Date.now() }), d = put(m);
     bottom(); setBusy(true); save();
-    answer(Mind.reply(S, env()), true).then(function () { setBusy(false); changed(); tidy(10); resumeEar(); }, function (e) {
+    answer(Mind.reply(S, Object.assign(env(), { voice: !!spoken })), true).then(function () { var more = free(); changed(); if (!more) { tidy(10); resumeEar(); } }, function (e) {
+      if (e.code === 'cancelled' && next) { save(); free(); return; }        // 返事の前に話し足した。前の発言は残し、続けて答えてもらう
+      if (next) { text += '\n' + next; next = ''; }
       S.msgs = S.msgs.filter(function (x) { return x.id !== m.id; }); mark.un = mark.un.filter(function (i) { return i !== m.id; });
       d.remove(); if (!$('in').value) $('in').value = text;
       byVoice = false; save(); trouble(e); setBusy(false); grow(); sync();
@@ -194,7 +201,7 @@ var App = (function () {
   function open(ask, tell) {
     if (busy) return Promise.resolve();
     setBusy(true);
-    return answer(ask, true).then(function () { setBusy(false); changed(); }, function (e) { if (tell) trouble(e); setBusy(false); });
+    return answer(ask, true).then(function () { free(); changed(); }, function (e) { if (tell) trouble(e); free(); });
   }
 
   // ───────── 予告 ─────────
@@ -248,38 +255,54 @@ var App = (function () {
   function tick() {
     if (!booted) return;
     bells(); hud();
-    if (busy || !P.idle || silent >= 3 || document.hidden || down || Voice.listening() || Voice.speaking() || $('in').value || document.querySelector('aside.open')) return;
+    if (busy || !P.idle || silent >= 3 || document.hidden || down || turn || Voice.speaking() || $('in').value || document.querySelector('aside.open')) return;
     var mins = (Date.now() - acted) / 60000;
     if (mins >= P.idle * (silent + 1)) { silent++; open(Mind.idle(S, env(), Math.round(mins), silent > 1)); }
   }
 
   // ───────── 声で話す ─────────
+  var turn = null, told = null;
   function listen() {
+    if (turn) return;
     Voice.wake(); Voice.hush(); poke();
-    $('heard').textContent = ''; $('hear').hidden = false; document.body.classList.add('listening'); draw();
-    Voice.listen({
-      text: function (x) { $('heard').textContent = x; },
+    if (told) { told.remove(); told = null; }
+    $('hear').hidden = false; document.body.classList.add('listening');
+    var ended = false, mine = Turn.start({
+      listen: Voice.listen, stop: Voice.unlisten,
+      show: function (x, soon) { $('heard').textContent = x; $('hear').classList.toggle('soon', soon); $('hsay').textContent = soon ? '続けて話せます。なければ送信します' : '受信中'; $('hacts').hidden = !x; },
       level: function (n) { $('eye').style.transform = 'scale(' + (1 + Math.max(0, Math.min(1, n)) * 2.2).toFixed(2) + ')'; },
-      heard: function (x) { closeEar(); send(x, true); },
-      end: function (why) {
-        closeEar();
-        if (why) byVoice = false;
-        if (why === 'denied') note('マイクが許可されていません。スマホの設定で、A.D.A にマイクを許可してください。', true);
+      done: function (x) { ended = true; closeEar(); send(x, true); },
+      over: function (why) {
+        var loop = byVoice;
+        ended = true; closeEar(); byVoice = false; stay();
+        if (why === 'denied') note('マイクが許可されていません。' + (Link.phone ? 'スマホ' : 'ブラウザ') + 'の設定で、A.D.A にマイクを許可してください。', true);
         else if (why === 'net') note('音声認識が通信できません。', true);
         else if (why === 'none') note('この端末では音声認識を使えません。', true);
+        else if (why === 'quiet') { Voice.sfx('off'); told = note(loop ? '声が聞こえないため、連続交信を終えました。' : '声を聞き取れませんでした。', false, 'もう一度話す', listen); }
+        else if (why === 'away') told = note('画面が閉じたため、聞き取りを終えました。', false, 'もう一度話す', listen);
       }
     });
+    if (!ended) turn = mine;
+    draw();
   }
-  function closeEar() { $('hear').hidden = true; document.body.classList.remove('listening'); $('eye').style.transform = ''; draw(); }
-  function resumeEar() { if (byVoice && P.loop && cfg.mic && !busy && !typing && !Voice.speaking() && !Voice.listening() && !document.hidden && !document.querySelector('aside.open')) listen(); }
-  $('hear').onclick = function () { byVoice = false; Voice.unlisten(); };
-  Voice.on('state', function (on) { document.body.classList.toggle('speaking', on); if (!on) setTimeout(resumeEar, 250); });
+  function closeEar() { turn = null; $('hear').hidden = true; document.body.classList.remove('listening'); $('eye').style.transform = ''; draw(); }
+  /** 声で話しているあいだと、読み上げているあいだは、画面を消さない */
+  var lit = false;
+  function stay() { var on = !!turn || Voice.speaking() || (byVoice && (busy || typing)); if (on !== lit) { lit = on; Link.tell('awake', on); } }
+  function resumeEar() { if (byVoice && P.loop && cfg.mic && !busy && !typing && !Voice.speaking() && !turn && !document.hidden && !document.querySelector('aside.open')) listen(); stay(); }
+  $('hear').onclick = function () { if (turn) turn.stop(); };
+  $('hnow').onclick = function (e) { e.stopPropagation(); if (turn) turn.now(); };
+  $('hfix').onclick = function (e) { e.stopPropagation(); if (!turn) return; var x = turn.take(); $('in').value = ($('in').value ? $('in').value + '\n' : '') + x; grow(); $('in').focus(); };
+  Voice.on('state', function (on) { document.body.classList.toggle('speaking', on); stay(); if (!on) setTimeout(resumeEar, 250); });
+  /** はじめてマイクを使うとき、許可をたずねる画面から戻ってきた */
+  Link.on('mic', function (v) { if (v.ok) { cfg = Link.config(); listen(); } else if (!turn) note('マイクが許可されていません。スマホの設定で、A.D.A にマイクを許可してください。', true); });
 
   // ───────── 入力 ─────────
   function draw() {
-    var g = $('go'), what = busy ? 'halt' : $('in').value.trim() || !cfg.mic ? 'send' : 'mic';
+    var g = $('go'), what = $('in').value.trim() ? 'send' : busy ? 'halt' : cfg.mic ? 'mic' : 'send';
     g.className = what === 'mic' ? '' : what;
     g.setAttribute('aria-label', { halt: '止める', send: '送信', mic: '話す' }[what]);
+    stay();
   }
   function grow() { var i = $('in'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight + 2, 140) + 'px'; draw(); }
   $('in').addEventListener('input', function () { poke(); grow(); });
@@ -289,7 +312,7 @@ var App = (function () {
   $('f').addEventListener('submit', function (e) { e.preventDefault(); go(); });
   function go() {
     var i = $('in'), x = i.value;
-    if (busy) { Link.stop(); Voice.hush(); skip = true; return; }
+    if (busy) { if (x.trim()) { next = x; i.value = ''; grow(); } halt(); return; }
     if (x.trim()) { i.value = ''; grow(); send(x); } else if (cfg.mic) listen();
   }
 
@@ -306,13 +329,13 @@ var App = (function () {
   $('hTasks').onclick = function () { openDrawer('drawer'); $('sTasks').scrollIntoView(); };
 
   // ───────── 設定 ─────────
-  function openDrawer(id) { ['drawer', 'finder'].forEach(function (d) { $(d).classList.toggle('open', d === id); $(d).inert = d !== id; }); if (id) { Voice.unlisten(); Voice.sfx('line'); } }
+  function openDrawer(id) { ['drawer', 'finder'].forEach(function (d) { $(d).classList.toggle('open', d === id); $(d).inert = d !== id; }); if (id) { if (turn) turn.stop(); Voice.sfx('line'); } }
   function pressed(seg, v) { [].forEach.call(seg.querySelectorAll('button'), function (b) { b.setAttribute('aria-pressed', String(b.dataset.v === String(v))); }); }
   function fillSettings() {
     [].forEach.call(document.querySelectorAll('.seg[data-k]'), function (g) { var v = P[g.dataset.k]; pressed(g, typeof v === 'boolean' ? +v : v); });
     $('bVoice').classList.toggle('off', !P.voice); $('bVoice').setAttribute('aria-pressed', String(P.voice));
     if (document.activeElement !== $('cs')) $('cs').value = S.name.x;
-    $('vRate').value = P.rate; $('vRateV').textContent = P.rate.toFixed(2); $('vPitch').value = P.pitch; $('vPitchV').textContent = P.pitch.toFixed(2);
+    $('vRate').value = P.rate; $('vRateV').textContent = P.rate.toFixed(2); $('vPitch').value = P.pitch; $('vPitchV').textContent = P.pitch.toFixed(2); $('vLilt').value = P.lilt; $('vLiltV').textContent = P.lilt.toFixed(2);
     fillMemo(); fillTasks(); fillLink(); fillTimes();
     $('about').textContent = 'A.D.A ' + (cfg.version || '');
   }
@@ -352,7 +375,8 @@ var App = (function () {
     var sel = $('vSel'), all = Voice.voices();
     sel.textContent = '';
     (all.length ? all : [['', Link.phone ? '日本語の声が入っていません（スマホの「テキスト読み上げ」で足せます）' : '日本語の声がありません']]).forEach(function (v) { var o = el('option', '', v[1]); o.value = v[0]; sel.appendChild(o); });
-    if (all.some(function (v) { return v[0] === P.name; })) sel.value = P.name;
+    if (all.some(function (v) { return v[0] === P.tone; })) sel.value = P.tone;
+    $('vLiltL').hidden = $('vLilt').hidden = sel.value !== 'ada';
   }
   [].forEach.call(document.querySelectorAll('.seg[data-k]'), function (g) {
     g.addEventListener('click', function (e) {
@@ -366,8 +390,8 @@ var App = (function () {
     });
   });
   $('bVoice').onclick = function () { P.voice = !P.voice; if (P.voice) Voice.sfx('ok'); else Voice.hush(); fillSettings(); save(); };
-  $('vSel').onchange = function () { P.name = $('vSel').value; save(); };
-  [['vRate', 'rate'], ['vPitch', 'pitch']].forEach(function (r) { $(r[0]).oninput = function () { P[r[1]] = +$(r[0]).value; $(r[0] + 'V').textContent = P[r[1]].toFixed(2); save(); }; });
+  $('vSel').onchange = function () { P.tone = $('vSel').value; fillVoices(); save(); };
+  [['vRate', 'rate'], ['vPitch', 'pitch'], ['vLilt', 'lilt']].forEach(function (r) { $(r[0]).oninput = function () { P[r[1]] = +$(r[0]).value; $(r[0] + 'V').textContent = P[r[1]].toFixed(2); save(); }; });
   $('vTest').onclick = function () { Voice.wake(); Voice.hush(); Voice.say('A.D.A、音声出力テスト。この設定で応答します。', true); };
   $('cs').onchange = function () { S.name = { x: $('cs').value.trim().slice(0, Core.MAX_NAME) || 'オペレーター', t: Date.now() }; $('cs').value = S.name.x; render(); changed(); };
   $('memo').onchange = function () { S.memo = { x: $('memo').value.trim().slice(0, Core.MAX_MEMO), t: Date.now(), upto: S.memo.upto }; changed(); fillMemo(); };
@@ -437,7 +461,9 @@ var App = (function () {
   $('bKeyDel').onclick = function () { Link.setKey('').then(function () { via = ''; cfg = Link.config(); fillSettings(); hud(); }); };
 
   // ───────── Android からの知らせ ─────────
-  Link.on('pair', function (v) {
+  var asked = null;                                                  // 起動の途中に届いた「つなぐ頼み」。起動が終わってからたずねる
+  function askPair(v) {
+    if (!booted) { asked = v; return; }
     openDrawer('');
     note('PC（' + v.at.split(',')[0].split(':')[0] + '）からつなぐ頼みが届きました。自分の PC の QR コードを読み取ったときだけ、つないでください。', false, 'この PC とつなぐ', function (d) {
       d.remove();
@@ -450,7 +476,8 @@ var App = (function () {
       });
     });
     bottom();
-  });
+  }
+  Link.on('pair', askPair);
   Link.on('shared', function (v) { if (v.text) { $('in').value = ($('in').value ? $('in').value + '\n' : '') + v.text; grow(); openDrawer(''); } });
   Link.on('config', function () { cfg = Link.config(); fillSettings(); hud(); });
   Link.on('device', hud);
@@ -467,11 +494,11 @@ var App = (function () {
     got.forEach(function (m) { add({ id: m.id, r: 'a', x: m.x, t: m.t, c: 1 }); });
     if (got.length) { if (typing) dirty = true; else { render(); bottom(); } changed(); }
   }
-  document.addEventListener('visibilitychange', function () { if (document.hidden) { if (saveTimer) flush(); Voice.unlisten(); } else resume(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { if (saveTimer) flush(); if (turn) turn.stop('away'); } else resume(); });
   Link.on('resume', resume);
 
   function back() {
-    if (Voice.listening()) { byVoice = false; Voice.unlisten(); return true; }
+    if (turn) { turn.stop(); return true; }
     if (document.querySelector('aside.open')) { openDrawer(''); return true; }
     return false;
   }
@@ -497,6 +524,7 @@ var App = (function () {
         glitch(true); inbox(); bells(); hud(); poke();
         if (!on) note(Link.phone ? '応答モジュールが未接続です。PC か API キーのどちらかをつなぐと、応答を開始します。' : 'Claude につながっていません。', false, '接続を設定する', function () { $('bSet').click(); });
         else if (!down || cfg.api) hello();
+        if (asked) askPair(asked);
         if (!Link.phone) $('in').focus();
         setInterval(tick, 3000); setInterval(function () { if (!document.hidden) sync(); }, Link.phone ? 20000 : 4000);
       });

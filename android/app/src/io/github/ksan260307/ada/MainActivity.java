@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceRequest;
@@ -45,7 +46,8 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends Activity implements Speech.Out {
   static final String HOST = "appassets.androidplatform.net", HOME = "https://" + HOST + "/index.html", STATE = "state.json";
   static final int NOTES = 4, MAX_SHARE = 8000;
-  static final String[] FILES = {"index.html", "style.css", "icon.svg", "core.js", "mind.js", "sync.js", "link.js", "voice.js", "app.js"};
+  static final String[] FILES = {"index.html", "style.css", "icon.svg", "core.js", "mind.js", "sync.js", "link.js", "voice.js", "turn.js", "app.js",
+    "voice/ada.js", "voice/yomi.js", "voice/koe.js", "voice/yomi.bin", "voice/tohoku-f01-neutral.htsvoice"};
   /** 画面が手前に出ているか。出ているあいだは、通知ではなく画面の中で知らせる */
   static volatile boolean front;
   private static MainActivity now;
@@ -194,6 +196,11 @@ public class MainActivity extends Activity implements Speech.Out {
     @JavascriptInterface public void listen() { ui.post(new Runnable() { public void run() { speech.listen(); } }); }
     @JavascriptInterface public void unlisten() { ui.post(new Runnable() { public void run() { speech.drop(); } }); }
 
+    /** 声で話しているあいだ、画面を消さない */
+    @JavascriptInterface public void awake(final boolean on) { ui.post(new Runnable() { public void run() {
+      if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    } }); }
+
     // 予告と定期通信
     @JavascriptInterface public void alarms(String json) { Clock.alarms(c, json); }
     @JavascriptInterface public void brief(String json) { Clock.plan(c, json); }
@@ -217,8 +224,8 @@ public class MainActivity extends Activity implements Speech.Out {
       if ("https".equals(u.getScheme()) && HOST.equals(u.getHost())) {
         for (String f : FILES) {
           if (!("/" + f).equals(u.getPath())) continue;
-          String type = f.endsWith(".js") ? "text/javascript" : f.endsWith(".css") ? "text/css" : f.endsWith(".svg") ? "image/svg+xml" : "text/html";
-          try { return new WebResourceResponse(type, "UTF-8", getAssets().open("www/" + f)); } catch (IOException e) { break; }
+          String type = f.endsWith(".js") ? "text/javascript" : f.endsWith(".css") ? "text/css" : f.endsWith(".svg") ? "image/svg+xml" : f.endsWith(".html") ? "text/html" : "application/octet-stream";
+          try { return new WebResourceResponse(type, type.startsWith("application") ? null : "UTF-8", getAssets().open("www/" + f)); } catch (IOException e) { break; }
         }
       }
       return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", Collections.<String, String>emptyMap(), new ByteArrayInputStream(new byte[0]));

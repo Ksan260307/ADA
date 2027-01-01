@@ -16,8 +16,9 @@ const Mind = require('../web/mind.js');
 const { version } = require('../package.json');
 
 const WEB = path.join(__dirname, '..', 'web');
-const JS = 'text/javascript; charset=utf-8', CSS = 'text/css; charset=utf-8', HTML = 'text/html; charset=utf-8';
-const FILES = { '/index.html': HTML, '/style.css': CSS, '/icon.svg': 'image/svg+xml', '/core.js': JS, '/mind.js': JS, '/sync.js': JS, '/link.js': JS, '/voice.js': JS, '/app.js': JS };
+const JS = 'text/javascript; charset=utf-8', CSS = 'text/css; charset=utf-8', HTML = 'text/html; charset=utf-8', BIN = 'application/octet-stream';
+const FILES = { '/index.html': HTML, '/style.css': CSS, '/icon.svg': 'image/svg+xml', '/core.js': JS, '/mind.js': JS, '/sync.js': JS, '/link.js': JS, '/voice.js': JS, '/turn.js': JS, '/app.js': JS,
+  '/voice/ada.js': JS, '/voice/yomi.js': JS, '/voice/koe.js': JS, '/voice/yomi.bin': BIN, '/voice/tohoku-f01-neutral.htsvoice': BIN };
 const OUTSIDE = { '/pair': ['pair.html', HTML], '/pair.js': ['pair.js', JS], '/pair.css': ['pair.css', CSS], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
 const HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

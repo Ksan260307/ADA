@@ -33,10 +33,7 @@ RULE = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
 def assets(to: Path) -> None:
     """アプリに入れる画面。PC 版と同じものを使う"""
     www = to / 'www'
-    www.mkdir()
-    for file in (HOME.parent / 'web').iterdir():
-        if not file.name.startswith('pair.'):
-            shutil.copyfile(file, www / file.name)
+    shutil.copytree(HOME.parent / 'web', www, ignore=shutil.ignore_patterns('pair.*'))
     page = www / 'index.html'
     page.write_text(page.read_text('utf-8').replace('<meta charset="utf-8">', f'<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="{RULE}">', 1), 'utf-8')
 

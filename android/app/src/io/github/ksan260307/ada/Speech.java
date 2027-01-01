@@ -100,7 +100,8 @@ final class Speech implements RecognitionListener {
     ear.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP").putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true).putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, home.getPackageName()));
   }
-  void allowed(boolean yes) { if (yes) listen(); else out.tell("deaf", "why", "denied"); }
+  /** 許可をたずねているあいだは画面が止まるので、聞き取りは画面の側から始め直してもらう */
+  void allowed(boolean yes) { out.tell("mic", "ok", yes); }
   void drop() { SpeechRecognizer e = ear; ear = null; if (e != null) { e.cancel(); e.destroy(); } }
   private static String first(Bundle b) { ArrayList<String> a = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); return a == null || a.isEmpty() || a.get(0) == null ? "" : a.get(0); }
 
@@ -114,8 +115,8 @@ final class Speech implements RecognitionListener {
     else out.tell("deaf", "why", code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "denied" : net ? "net" : "quiet");
   }
   @Override public void onRmsChanged(float db) { if (ear != null) out.tell("level", "n", Math.max(0, Math.min(1, (db + 2) / 12))); }
-  @Override public void onReadyForSpeech(Bundle b) { }
-  @Override public void onBeginningOfSpeech() { }
+  @Override public void onReadyForSpeech(Bundle b) { if (ear != null) out.tell("open"); }
+  @Override public void onBeginningOfSpeech() { if (ear != null) out.tell("talk"); }
   @Override public void onBufferReceived(byte[] b) { }
   @Override public void onEndOfSpeech() { }
   @Override public void onEvent(int type, Bundle b) { }

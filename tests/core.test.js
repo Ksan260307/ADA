@@ -61,6 +61,7 @@ test('頼む文：オペレーターから始まって交互に並び、最後�
   assert.equal(r.messages[2].content, '了解\n次は'); assert.equal(r.messages[4].content, '10分後に知らせて');
   assert.match(r.now, /2027-01-01 09:30（金）/); assert.match(r.now, /電力18%、通信Wi-Fi/); assert.match(r.now, /k1　2027-01-02 09:30（土）　薬/); assert.ok(!r.now.includes('過去'));
   assert.equal(r.system, Mind.reply(s, { now: T + DAY, device: {} }).system, 'system は毎回同じ');
+  assert.ok(!r.now.includes('入力：')); assert.match(Mind.reply(s, { now: T, device: {}, voice: true }).now, /\n入力：音声\n/); assert.match(Mind.reply(s, { now: T, device: {}, voice: false }).now, /\n入力：文字\n/);
   const flat = Mind.flat(r, 'ランナー'); assert.match(flat, /ランナー：了解/); assert.match(flat, /\[いまの発言\]\n10分後に知らせて/);
   const b = Mind.brief(s); assert.match(b.now, /\{\{NOW\}\}/); assert.match(b.now, /\{\{DEVICE\}\}/); assert.equal(b.messages.length, 1);
   assert.equal(Mind.readMemo('整理しました。\n・犬\n\n ・猫 \n以上'), '・犬\n・猫'); assert.equal(Mind.readMemo('できません'), '');
